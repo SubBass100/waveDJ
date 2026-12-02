@@ -54,17 +54,16 @@ def clean_folder(folder: str | None) -> str:
 
 
 def read_metadata(path: Path) -> tuple[str | None, str | None, float | None]:
+    """Title, artist and duration in seconds (None where unknown). Uses tinytag (MIT)."""
     try:
-        import mutagen
+        from tinytag import TinyTag
 
-        f = mutagen.File(str(path), easy=True)
-        if f is None:
-            return None, None, None
-        title = (f.get("title") or [None])[0] if hasattr(f, "get") else None
-        artist = (f.get("artist") or [None])[0] if hasattr(f, "get") else None
-        dur = float(f.info.length) if getattr(f, "info", None) and f.info.length else None
+        tag = TinyTag.get(str(path))
+        title = (tag.title or "").strip() or None
+        artist = (tag.artist or "").strip() or None
+        dur = float(tag.duration) if tag.duration else None
         return title, artist, dur
-    except Exception as e:  # corrupt / partially uploaded file
+    except Exception as e:  # corrupt / partially uploaded / unsupported file
         log.debug("metadata failed for %s: %s", path, e)
         return None, None, None
 

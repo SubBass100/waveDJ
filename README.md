@@ -150,3 +150,7 @@ WAVEDJ_DATA=$PWD/dev-data WAVEDJ_MEDIA=$PWD/dev-media WAVEDJ_PORT=8080 WAVEDJ_AO
 ```
 
 These settings run real mpv with silent output, fake the clock settings, and stream a test tone for Listen in. `WAVEDJ_DECK=fake` simulates playback with no mpv at all.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The Python dependencies are under MIT, BSD or Apache-2.0 licenses. mpv and ffmpeg are separate programs that Debian installs and waveDJ runs as subprocesses, so their GPL/LGPL licenses do not apply to waveDJ's code.

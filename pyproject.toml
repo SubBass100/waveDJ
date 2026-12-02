@@ -7,10 +7,12 @@ name = "wavedj"
 version = "1.0.0"
 description = "waveDJ (Wireless Automated Voice & Entertainment DJ): automatic DJ with music + announcement rotation, web control, listen-in and scheduling"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "fastapi>=0.110",
   "uvicorn[standard]>=0.29",
-  "mutagen>=1.47",
+  "tinytag>=2.0",
   "watchfiles>=0.21",
   "python-multipart>=0.0.9",
   "itsdangerous>=2.1",
