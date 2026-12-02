@@ -213,6 +213,7 @@ class StorageManager:
 
     async def _after_switch(self) -> None:
         self.library.ensure_marker()
+        self.library.pick_tmp_dir()
         self.library.restart_watch()
         await self.library.scan()
         await self.engine.refresh()

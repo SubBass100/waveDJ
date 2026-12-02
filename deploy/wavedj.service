@@ -14,10 +14,9 @@ Environment=XDG_RUNTIME_DIR=/run/user/@UID@
 Environment=WAVEDJ_DATA=/var/lib/wavedj
 Environment=WAVEDJ_MEDIA=/srv/wavedj/media
 Environment=WAVEDJ_PORT=80
-# Large uploads are spooled on the media drive, not the small eMMC.
-Environment=TMPDIR=/srv/wavedj/media/.tmp
+# Upload temp files go to the media drive when it is available (chosen by the
+# app at runtime), so the service never depends on the media folder to start.
 EnvironmentFile=-/etc/wavedj/wavedj.env
-ExecStartPre=/bin/mkdir -p /srv/wavedj/media/.tmp
 ExecStart=/opt/wavedj/venv/bin/wavedj serve
 Restart=always
 RestartSec=3

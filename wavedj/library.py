@@ -103,7 +103,33 @@ class Library:
                     log.warning("could not write storage marker: %s", e)
         if self.storage_online():
             for kind in KINDS:
-                self.root(kind).mkdir(parents=True, exist_ok=True)
+                try:
+                    self.root(kind).mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    log.warning("cannot create %s: %s (check folder ownership)", self.root(kind), e)
+
+    def pick_tmp_dir(self) -> Path:
+        """Choose where uploads are spooled: the media drive's .tmp when it is
+        online and writable (large uploads stay off the small eMMC), else
+        data_dir/tmp. Applied through tempfile.tempdir, which uploads use."""
+        import tempfile
+
+        candidates = []
+        if self.storage_online():
+            candidates.append(self.cfg.media_dir / ".tmp")
+        candidates.append(self.cfg.data_dir / "tmp")
+        for d in candidates:
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=d):
+                    pass
+            except OSError as e:
+                log.warning("cannot use %s for uploads: %s", d, e)
+                continue
+            tempfile.tempdir = str(d)
+            return d
+        tempfile.tempdir = None
+        return Path(tempfile.gettempdir())
 
     def _require_online(self) -> None:
         if not self.storage_online():

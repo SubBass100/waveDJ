@@ -69,6 +69,7 @@ class Context:
 
     async def start(self) -> None:
         self.library.ensure_marker()
+        log.info("upload temp folder: %s", self.library.pick_tmp_dir())
         await self.library.scan(notify=False)
 
         async def on_library_change(kinds: set[str]) -> None:

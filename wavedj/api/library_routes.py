@@ -63,6 +63,9 @@ async def upload(kind: Kind, request: Request, files: list[UploadFile], folder: 
         except LibraryError as e:
             errors.append({"file": f.filename, "error": str(e)})
             continue
+        except OSError as e:
+            errors.append({"file": f.filename, "error": f"cannot write to the media folder: {e.strerror or e}"})
+            continue
         # Write to a hidden temp name first so the scanner never sees half a file.
         tmp = dest.with_name(f".{dest.name}.part")
         try:

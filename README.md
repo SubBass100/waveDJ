@@ -110,6 +110,7 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 
 | Problem | What to check |
 |---|---|
+| The service fails to start right after installing | Run the full installer again, without `--update`: `sudo ./deploy/install.sh`. It finishes any steps an interrupted install skipped. If it still fails, it prints the last log lines; you can also see them with `journalctl -u wavedj -n 40`. |
 | The page doesn't open | Run `systemctl status wavedj`, then `journalctl -u wavedj -f` |
 | The page shows playing but there's no sound | Run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |

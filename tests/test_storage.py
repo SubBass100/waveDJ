@@ -177,3 +177,16 @@ def test_storagectl_share_pattern():
     bad = ["//nas", "nas/music", "//nas/music,uid=0", "//-nas/x", "//nas/mu\nsic"]
     assert all(mod.SHARE_RE.match(s) for s in good)
     assert not any(mod.SHARE_RE.match(s) for s in bad)
+
+
+def test_upload_temp_dir_follows_storage(fake_storage, env):
+    import tempfile
+
+    app = create_app(Config())
+    with TestClient(app):
+        lib = app.state.ctx.library
+        assert tempfile.gettempdir() == str(env["media"] / ".tmp")
+        (env["media"] / ".wavedj-media").unlink()  # storage goes offline
+        assert lib.pick_tmp_dir() == env["data"] / "tmp"
+        assert tempfile.gettempdir() == str(env["data"] / "tmp")
+    tempfile.tempdir = None

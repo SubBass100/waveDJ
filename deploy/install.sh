@@ -54,12 +54,54 @@ install_app() {
   systemctl daemon-reload
 }
 
+setup_media_dir() {
+  # Media starts in a small folder on the internal storage. A USB drive or a
+  # network share can be set up later in the web page (Settings > Storage).
+  mkdir -p "$MEDIA_DIR"
+  if [[ ! -e "$MEDIA_DIR/.wavedj-media" ]] && { mountpoint -q "$MEDIA_DIR" || ! grep -qE "^[^#]\S*\s+$MEDIA_DIR\s" /etc/fstab; }; then
+    echo "waveDJ media storage - do not delete" > "$MEDIA_DIR/.wavedj-media"
+  fi
+  if [[ -e "$MEDIA_DIR/.wavedj-media" ]]; then
+    mkdir -p "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp"
+    # The media folder must belong to the service user. (A mounted drive or
+    # share is already set up by Settings > Storage, so only fix the top level.)
+    if mountpoint -q "$MEDIA_DIR"; then
+      chown wavedj:wavedj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" 2>/dev/null || true
+    else
+      chown -R wavedj:wavedj "$MEDIA_DIR"
+    fi
+  else
+    warn "The configured USB drive / network share is not mounted; waveDJ will show 'Storage offline'."
+  fi
+  if mountpoint -q "$MEDIA_DIR"; then
+    echo "Media is on $(findmnt -no SOURCE "$MEDIA_DIR"). Change it any time under Settings > Storage."
+  else
+    echo "Media is in $MEDIA_DIR on the internal storage. Add a USB drive or network share under Settings > Storage."
+  fi
+}
+
+start_service() {
+  systemctl restart wavedj || true
+  sleep 4
+  if systemctl is-active --quiet wavedj; then
+    return 0
+  fi
+  warn "waveDJ did not start. The last log lines are below - please send them for help."
+  journalctl -u wavedj -n 40 --no-pager || true
+  return 1
+}
+
 if [[ $UPDATE_ONLY -eq 1 ]]; then
   id wavedj >/dev/null 2>&1 || die "waveDJ is not installed yet; run without --update"
-  install_app
-  systemctl restart wavedj
-  say "Updated and restarted."
-  exit 0
+  if [[ -f "$CONF_DIR/.installed" ]]; then
+    install_app
+    say "Media folder"
+    setup_media_dir
+    say "Restarting waveDJ"
+    if start_service; then say "Updated and restarted."; else exit 1; fi
+    exit 0
+  fi
+  warn "The first install did not finish - running the full install instead."
 fi
 
 # ---------------------------------------------------------------- packages
@@ -84,19 +126,8 @@ chmod 750 "$DATA_DIR"
 loginctl enable-linger wavedj
 
 # ------------------------------------------------------------------ storage
-# Media starts in a small folder on the internal storage. A USB drive or a
-# network share can be set up later in the web page (Settings > Storage).
 say "Media folder"
-mkdir -p "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp"
-if [[ ! -e "$MEDIA_DIR/.wavedj-media" ]] && { mountpoint -q "$MEDIA_DIR" || ! grep -qE "^[^#]\S*\s+$MEDIA_DIR\s" /etc/fstab; }; then
-  echo "waveDJ media storage - do not delete" > "$MEDIA_DIR/.wavedj-media"
-fi
-chown wavedj:wavedj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" "$MEDIA_DIR/.wavedj-media" 2>/dev/null || true
-if mountpoint -q "$MEDIA_DIR"; then
-  echo "Media is on $(findmnt -no SOURCE "$MEDIA_DIR"). Change it any time under Settings > Storage."
-else
-  echo "Media is in $MEDIA_DIR on the internal storage. Add a USB drive or network share under Settings > Storage."
-fi
+setup_media_dir
 
 # ---------------------------------------------------------------- the app
 install_app
@@ -141,9 +172,8 @@ systemctl restart smbd nmbd 2>/dev/null || systemctl restart smbd
 say "Starting waveDJ"
 systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
 systemctl enable wavedj
-systemctl restart wavedj
-sleep 3
-systemctl --no-pager --lines=5 status wavedj || true
+start_service || die "installation finished, but the waveDJ service is not running (see the log above)"
+date -Is > "$CONF_DIR/.installed"
 
 ip4="$(hostname -I | awk '{print $1}')"
 cat <<EOF
