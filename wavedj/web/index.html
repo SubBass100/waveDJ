@@ -184,6 +184,14 @@
         <label>Crossfade <input type="number" id="set-crossfade" min="0" max="15" step="0.5"> seconds <span class="muted small">(0 = hard cut)</span></label>
         <button class="btn primary">Save</button>
       </form>
+      <div class="card" id="audio-card">
+        <h3>Sound output</h3>
+        <label>Play through <select id="audio-output"></select></label>
+        <p class="muted small" id="audio-now"></p>
+        <button class="btn" type="button" id="audio-test">Play test sound</button>
+        <p class="muted small">Automatic switches to the headphone jack when something is plugged in.
+          Pick Speaker or Headphone jack to force one.</p>
+      </div>
       <form class="card" id="form-time">
         <h3>Clock</h3>
         <p id="time-status" class="muted"></p>

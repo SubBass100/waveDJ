@@ -21,6 +21,7 @@ from .hub import Hub
 from .library import Library, LibraryError
 from .scheduler import ScheduleError, Scheduler
 from .store import Store, StoreError
+from .audio import AudioError, AudioOutput
 from .storage import StorageBusy, StorageError, StorageManager
 from .stream import StreamHub
 from .system_time import TimeBackend, TimeError
@@ -44,6 +45,8 @@ class Context:
         self.scheduler = Scheduler(self.db, self.engine, self.hub, self.time)
         self.stream = StreamHub(cfg)
         self.storage = StorageManager(cfg, self.library, self.engine, self.hub)
+        self.audio = AudioOutput(cfg, self.db)
+        self.audio.on_change.append(self._audio_changed)
         self.engine.extra_state.append(
             lambda: {"next_event": self.scheduler.next_event(), "schedule_error": self.scheduler.last_error,
                      "storage_offline": not self.library.storage_online(),
@@ -67,7 +70,18 @@ class Context:
             MpvDeck(n, self.cfg.run_dir / f"deck{n}.sock", self.cfg.mpv_bin, self.cfg.mpv_ao) for n in ("A", "B")
         ]
 
+    async def _audio_changed(self) -> None:
+        await self.stream.restart_encoder()  # Listen-in follows the new output
+        self.hub.send({"type": "audio"})
+
+    async def _reapply_audio(self) -> None:
+        try:
+            await self.audio.reapply_if_needed()
+        except Exception as e:
+            log.warning("could not set the sound output: %s", e)
+
     async def start(self) -> None:
+        await self._reapply_audio()
         self.library.ensure_marker()
         log.info("upload temp folder: %s", self.library.pick_tmp_dir())
         await self.library.scan(notify=False)
@@ -88,6 +102,7 @@ class Context:
         last_scan = asyncio.get_running_loop().time()
         while True:
             await asyncio.sleep(60)
+            await self._reapply_audio()
             try:
                 if await self.storage.remount_if_offline():
                     last_scan = asyncio.get_running_loop().time()
@@ -131,7 +146,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     )
 
     for exc_type, status in ((EngineError, 409), (LibraryError, 400), (StoreError, 400),
-                             (ScheduleError, 400), (TimeError, 400), (StorageError, 400),
+                             (ScheduleError, 400), (TimeError, 400), (StorageError, 400), (AudioError, 400),
                              (StorageBusy, 409)):
         def make_handler(code: int):
             async def handler(request: Request, exc: Exception):
@@ -139,11 +154,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             return handler
         app.add_exception_handler(exc_type, make_handler(status))
 
-    from .api import (auth_routes, library_routes, player_routes, playlist_routes, schedule_routes,
-                      settings_routes, storage_routes)
+    from .api import (audio_routes, auth_routes, library_routes, player_routes, playlist_routes,
+                      schedule_routes, settings_routes, storage_routes)
 
     for mod in (auth_routes, player_routes, library_routes, playlist_routes, schedule_routes, settings_routes,
-                storage_routes):
+                storage_routes, audio_routes):
         app.include_router(mod.router)
 
     @app.get("/", include_in_schema=False)

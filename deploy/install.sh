@@ -110,7 +110,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
   python3 python3-venv python3-pip mpv ffmpeg alsa-utils \
-  pipewire pipewire-pulse pipewire-alsa wireplumber dbus-user-session \
+  pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils dbus-user-session \
   samba cifs-utils exfatprogs dosfstools ntfs-3g fdisk avahi-daemon systemd-timesyncd sudo rsync
 
 # -------------------------------------------------------------------- user

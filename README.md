@@ -85,7 +85,14 @@ cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
    - Click any row in a queue to play that track now.
 4. **Save current as set…** saves the current pair of playlists. Use **Load set** to switch to a saved set.
 5. **Schedule tab:** add rules such as *08:00 every day: Start with set "Daytime"*, *18:30 weekdays: Volume 60% over 30 s* and *22:00: Stop*. The *Coming up* list shows the next 7 days.
-6. **Settings:** set the crossfade length, time zone, NTP servers and admin password, and choose where the music is stored (see below).
+6. **Settings:**
+   - Set the crossfade length, time zone, NTP servers and admin password, and choose where the music is stored (see below).
+   - **Sound output** picks what waveDJ plays through:
+     - The thin client's **built-in speaker** is handy for testing.
+     - The **headphone jack** is for real speakers or an amp.
+     - **Automatic** switches to the jack when something is plugged in.
+     - A **USB sound card** appears here when you plug it in.
+   - **Play test sound** checks the choice without stopping the music.
 
 ### Storage: internal, USB drive or network share
 
@@ -118,7 +125,7 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 |---|---|
 | The service fails to start right after installing | Run the full installer again, without `--update`: `sudo ./deploy/install.sh`. It finishes any steps an interrupted install skipped. If it still fails, it prints the last log lines; you can also see them with `journalctl -u wavedj -n 40`. |
 | The page doesn't open | Run `systemctl status wavedj`, then `journalctl -u wavedj -f` |
-| The page shows playing but there's no sound | Run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
+| The page shows playing but there's no sound | In Settings → Sound output, try **Speaker** and then **Headphone jack**, pressing **Play test sound** each time. If neither works, run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
 | A USB drive shows much less space than its size | It still has an old partition layout, often from being used as an installer stick. Switch to internal storage, then use the drive again with **Erase and format** ticked. |
 | Storage shows offline | Check the USB drive is plugged in, or the NAS is on and reachable. waveDJ retries every minute. For details, run `sudo /usr/local/lib/wavedj/storagectl status`. |
@@ -170,7 +177,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 To run the app locally without real audio:
 
 ```bash
-WAVEDJ_DATA=$PWD/dev-data WAVEDJ_MEDIA=$PWD/dev-media WAVEDJ_PORT=8080 WAVEDJ_AO=null WAVEDJ_TIMECTL=fake WAVEDJ_STREAM_INPUT="-re -f lavfi -i sine=frequency=440" .venv/bin/wavedj serve
+WAVEDJ_DATA=$PWD/dev-data WAVEDJ_MEDIA=$PWD/dev-media WAVEDJ_PORT=8080 WAVEDJ_AO=null WAVEDJ_TIMECTL=fake WAVEDJ_AUDIO=fake WAVEDJ_STREAM_INPUT="-re -f lavfi -i sine=frequency=440" .venv/bin/wavedj serve
 ```
 
 These settings run real mpv with silent output, fake the clock settings, and stream a test tone for Listen in. `WAVEDJ_DECK=fake` simulates playback with no mpv at all.

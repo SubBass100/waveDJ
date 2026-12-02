@@ -57,6 +57,8 @@ class Config:
     storagectl: list[str] = field(
         default_factory=lambda: shlex.split(_env("WAVEDJ_STORAGECTL", "sudo -n /usr/local/lib/wavedj/storagectl"))
     )
+    # "pactl" to switch sound outputs through PipeWire, or "fake".
+    audio: str = field(default_factory=lambda: _env("WAVEDJ_AUDIO", "pactl"))
     fstab_path: Path = field(default_factory=lambda: Path(_env("WAVEDJ_FSTAB", "/etc/fstab")))
     # Full rescan interval. inotify does not see files changed directly on a
     # NAS (SMB) share, so a periodic scan catches those. 0 disables it.

@@ -25,6 +25,8 @@ class StreamHub:
         self._reader: asyncio.Task | None = None
         self._stopper: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        self._restarting = False
+        self._closed = False
         self.last_error: str | None = None
 
     def command(self) -> list[str]:
@@ -47,12 +49,29 @@ class StreamHub:
                 self._stopper = None
             if self.running:
                 return
-            log.info("starting listen-in encoder")
-            self.proc = await asyncio.create_subprocess_exec(
-                *self.command(), stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            self._reader = asyncio.create_task(self._pump(self.proc))
+            await self._spawn()
+
+    async def _spawn(self) -> None:
+        log.info("starting listen-in encoder")
+        self.proc = await asyncio.create_subprocess_exec(
+            *self.command(), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        self._reader = asyncio.create_task(self._pump(self.proc))
+
+    async def restart_encoder(self) -> None:
+        """Re-open the capture (e.g. the sound output changed) without
+        ending the stream for people who are listening."""
+        async with self._lock:
+            if not self.running:
+                return
+            self._restarting = True
+            try:
+                await self._kill()
+            finally:
+                self._restarting = False
+            if self.listeners:
+                await self._spawn()
 
     async def _pump(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stdout
@@ -72,9 +91,10 @@ class StreamHub:
                 err = (await proc.stderr.read()).decode(errors="replace").strip()
                 self.last_error = err[-500:] or f"ffmpeg exited with {proc.returncode}"
                 log.warning("listen-in encoder exited: %s", self.last_error)
-            for q in list(self.listeners):
-                with contextlib.suppress(asyncio.QueueFull):
-                    q.put_nowait(b"")  # end of stream
+            if not self._restarting:
+                for q in list(self.listeners):
+                    with contextlib.suppress(asyncio.QueueFull):
+                        q.put_nowait(b"")  # end of stream
 
     async def _stop_later(self) -> None:
         await asyncio.sleep(IDLE_STOP_SECONDS)
@@ -110,11 +130,15 @@ class StreamHub:
                 yield data
         finally:
             self.listeners.discard(q)
-            if not self.listeners and self._stopper is None:
+            if not self.listeners and self._stopper is None and not self._closed:
                 self._stopper = asyncio.create_task(self._stop_later())
 
     async def close(self) -> None:
+        self._closed = True
         if self._stopper:
             self._stopper.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._stopper
+            self._stopper = None
         async with self._lock:
             await self._kill()

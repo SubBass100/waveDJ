@@ -206,6 +206,9 @@ function onMessage(msg) {
     case 'sets':
       loadSets();
       break;
+    case 'audio':
+      if (S.tab === 'settings') loadAudio();
+      break;
     case 'storage':
       onStorageMessage(msg.job);
       break;
@@ -1042,6 +1045,7 @@ async function loadSettings() {
   renderTimeStatus(t);
   $('#storage').replaceChildren(s.listen_error ? h('p', { class: 'error small' }, 'Listen-in: ' + s.listen_error) : '');
   loadStorage();
+  loadAudio();
   $('#about').textContent = `waveDJ ${s.version} — Wireless Automated Voice & Entertainment DJ · media folder ${s.media_dir}`;
 }
 const gb = (b) => (b / 1e9).toFixed(b > 1e10 ? 0 : 1) + ' GB';
@@ -1049,6 +1053,21 @@ function renderTimeStatus(t) {
   const sync = t.synced ? `synced ✓${t.server ? ' via ' + t.server : ''}` : t.synced === false ? 'not synced yet (check network / NTP server)' : 'sync status unknown';
   $('#time-status').textContent = `Box time ${t.now.slice(0, 19).replace('T', ' ')} · ${sync}${t.fake ? ' (dev mode)' : ''}`;
 }
+
+// ------------------------------------------------------------ sound output
+async function loadAudio() {
+  const a = await act(() => api('GET', '/api/audio'));
+  if (!a) return;
+  const sel = $('#audio-output');
+  sel.replaceChildren(...a.outputs.map((o) => h('option', { value: o.id, disabled: o.connected === false && o.id !== a.selected }, o.label)));
+  if (a.selected) sel.value = a.selected;
+  $('#audio-now').textContent = a.now ? `Now playing through: ${a.now}${a.fake ? ' (dev mode)' : ''}` : 'No sound output found';
+}
+$('#audio-output').addEventListener('change', async (e) => {
+  const r = await act(() => api('PUT', '/api/audio', { id: e.target.value }), 'Sound output changed');
+  if (r) loadAudio();
+});
+$('#audio-test').addEventListener('click', () => act(() => api('POST', '/api/audio/test'), 'Test sound played'));
 
 // ----------------------------------------------------------------- storage
 const STORAGE_NAMES = { internal: 'Internal storage', usb: 'USB drive', smb: 'Network share', unknown: 'Unknown storage' };
