@@ -202,3 +202,75 @@ async def test_diagnostics_when_pipewire_not_running(tmp_path):
     a = AudioOutput(cfg, DB(tmp_path / "g.db"), pactl=refused, cards_file=str(tmp_path / "none"))
     hint = (await a.state())["diagnostics"]["hint"]
     assert "PipeWire" in hint and "Connection refused" in hint and "\n" not in hint
+
+
+# Wyse 3040-like: HDMI/DP LPE card active on HDMI 3; the rt5672 codec card
+# (internal speaker + headphone jack) exists but PipeWire left it "off".
+HDMI_SINK = {"name": "alsa_output.platform-HdmiLpeAudio.hdmi-stereo-extra2",
+             "description": "Integrated Graphics Controller Digital Stereo (HDMI 3)", "active_port": None,
+             "ports": [], "properties": {"device.id": "50"}}
+CARDS_3040_PACTL = [
+    {"index": 50, "name": "alsa_card.platform-HdmiLpeAudio", "active_profile": "output:hdmi-stereo-extra2",
+     "properties": {"device.description": "Integrated Graphics Controller"},
+     "profiles": {
+         "output:hdmi-stereo": {"description": "Digital Stereo (HDMI) Output", "sinks": 1, "sources": 0,
+                                "priority": 5900, "available": True},
+         "output:hdmi-stereo-extra2": {"description": "Digital Stereo (HDMI 3) Output", "sinks": 1,
+                                       "sources": 0, "priority": 5700, "available": True},
+         "off": {"description": "Off", "sinks": 0, "sources": 0, "priority": 0, "available": True}}},
+    {"index": 51, "name": "alsa_card.platform-cht-bsw-rt5672", "active_profile": "off",
+     "properties": {"device.description": "cht-bsw-rt5672"},
+     "profiles": {
+         "HiFi": {"description": "Play HiFi quality Music", "sinks": 1, "sources": 1, "priority": 8000,
+                  "available": True},
+         "pro-audio": {"description": "Pro Audio", "sinks": 2, "sources": 2, "priority": 1, "available": True},
+         "off": {"description": "Off", "sinks": 0, "sources": 0, "priority": 0, "available": True}}},
+]
+CODEC_SINK = {"name": "alsa_output.platform-cht-bsw-rt5672.HiFi__hw_chtrt5672__sink",
+              "description": "cht-bsw-rt5672 Speaker + Headphones", "active_port": "[Out] Speaker",
+              "properties": {"device.id": "51"},
+              "ports": [{"name": "[Out] Speaker", "description": "Speaker", "availability": "availability unknown"},
+                        {"name": "[Out] Headphones", "description": "Headphones", "availability": "not available"}]}
+
+
+def wyse3040_pactl():
+    p = Recorder([HDMI_SINK], HDMI_SINK["name"])
+    p.cards = json.loads(json.dumps(CARDS_3040_PACTL))
+    p.profile_sinks = {("alsa_card.platform-cht-bsw-rt5672", "HiFi"): [CODEC_SINK]}
+    return p
+
+
+async def test_card_that_is_off_can_be_turned_on(tmp_path):
+    p = wyse3040_pactl()
+    a = make(tmp_path, p)
+    st = await a.state()
+    labels = [o["label"] for o in st["outputs"]]
+    assert labels[0] == "Integrated Graphics Controller Digital Stereo (HDMI 3)"
+    assert "cht-bsw-rt5672 — Play HiFi quality Music (turn on)" in labels
+    assert labels.index("cht-bsw-rt5672 — Play HiFi quality Music (turn on)") < \
+        labels.index("cht-bsw-rt5672 — Pro Audio (turn on)")  # pro-audio last
+    assert "Integrated Graphics Controller — Digital Stereo (HDMI) Output (turn on)" in labels
+    hifi = next(o["id"] for o in st["outputs"] if "HiFi" in o["label"])
+    st = await a.select(hifi)
+    assert ("set-card-profile", "alsa_card.platform-cht-bsw-rt5672", "HiFi") in p.calls
+    assert p.default == CODEC_SINK["name"]
+    # Now the speaker and the jack are ordinary choices.
+    labels = [o["label"] for o in st["outputs"]]
+    assert "cht-bsw-rt5672 Speaker + Headphones — Speaker" in labels
+    assert "cht-bsw-rt5672 Speaker + Headphones — Headphone jack (not plugged in)" in labels
+    jack = next(o["id"] for o in st["outputs"] if o["label"].endswith("Headphone jack (not plugged in)"))
+    await a.select(jack)
+    assert a.selected()["card"] == "alsa_card.platform-cht-bsw-rt5672"
+    assert a.selected()["profile"] == "HiFi" and a.selected()["port"] == "[Out] Headphones"
+
+
+async def test_card_turned_back_on_after_reboot(tmp_path):
+    p = wyse3040_pactl()
+    a = make(tmp_path, p)
+    await a.select(next(o["id"] for o in (await a.state())["outputs"] if "HiFi" in o["label"]))
+    # "Reboot": PipeWire comes up with the codec card off and HDMI as default again.
+    p.sinks, p.default = [json.loads(json.dumps(HDMI_SINK))], HDMI_SINK["name"]
+    p.cards = json.loads(json.dumps(CARDS_3040_PACTL))
+    assert await a.reapply_if_needed() is True
+    assert p.default == CODEC_SINK["name"]
+    assert p.cards[1]["active_profile"] == "HiFi"

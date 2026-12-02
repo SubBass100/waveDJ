@@ -1071,6 +1071,8 @@ async function loadAudio() {
   }
   sel.replaceChildren(...a.outputs.map((o) => h('option', { value: o.id, disabled: o.connected === false && o.id !== a.selected }, o.label)));
   if (a.selected) sel.value = a.selected;
+  $('#audio-cards').textContent = a.cards && a.cards.length && !diag
+    ? `Sound cards found: ${a.cards.join('; ')}` : '';
   $('#audio-now').textContent = a.now ? `Now playing through: ${a.now}${a.fake ? ' (dev mode)' : ''}` : (diag ? '' : 'No sound output found');
 }
 $('#audio-output').addEventListener('change', async (e) => {
