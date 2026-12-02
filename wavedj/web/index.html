@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>waveDJ</title>
 <link rel="stylesheet" href="/static/style.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem('wavedj-theme') || 'blue';</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%2322c55e'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23111'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -180,7 +181,9 @@
   <section id="tab-settings" class="tab hidden">
     <div class="settings-grid">
       <form class="card" id="form-playback">
-        <h3>Playback</h3>
+        <h3>Appearance &amp; playback</h3>
+        <div>Theme</div>
+        <div class="swatches" id="theme-swatches"></div>
         <label>Crossfade <input type="number" id="set-crossfade" min="0" max="15" step="0.5"> seconds <span class="muted small">(0 = hard cut)</span></label>
         <button class="btn primary">Save</button>
       </form>

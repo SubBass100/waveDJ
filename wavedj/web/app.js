@@ -138,8 +138,27 @@ $('#logout-btn').addEventListener('click', async () => {
   showLogin(false);
 });
 
+const THEMES = { blue: '#3b82f6', red: '#ef4444', cyan: '#22d3ee', green: '#22c55e', yellow: '#facc15', purple: '#a855f7' };
+function applyTheme(t) {
+  if (!THEMES[t]) t = 'blue';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('wavedj-theme', t); } catch { /* private mode */ }
+  const c = encodeURIComponent(THEMES[t]);
+  const icon = document.querySelector('link[rel=icon]');
+  if (icon) icon.href = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='${c}'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23111'/%3E%3C/svg%3E`;
+  $$('#theme-swatches .swatch').forEach((b) => b.classList.toggle('on', b.dataset.theme === t));
+}
+$('#theme-swatches').replaceChildren(...Object.entries(THEMES).map(([name, color]) => h('button', {
+  type: 'button', class: 'swatch', 'data-theme': name,
+  onclick: async () => {
+    applyTheme(name);
+    await act(() => api('PUT', '/api/settings', { theme: name }), `Theme: ${name}`);
+  },
+}, h('i', { style: `background:${color}` }), name[0].toUpperCase() + name.slice(1))));
+
 async function boot() {
   const a = await (await fetch('/api/auth')).json();
+  applyTheme(a.theme);
   if (!a.authenticated) showLogin(a.setup_required);
   else start();
 }
@@ -205,6 +224,9 @@ function onMessage(msg) {
       break;
     case 'sets':
       loadSets();
+      break;
+    case 'theme':
+      applyTheme(msg.theme);
       break;
     case 'audio':
       if (S.tab === 'settings') loadAudio();
@@ -1036,6 +1058,7 @@ let tzLoaded = false;
 async function loadSettings() {
   const [s, t] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/settings/time')]);
   $('#set-crossfade').value = s.crossfade;
+  applyTheme(s.theme);
   if (!tzLoaded) {
     $('#tz-list').replaceChildren(...t.timezones.map((z) => h('option', { value: z })));
     tzLoaded = true;

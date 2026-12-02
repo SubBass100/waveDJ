@@ -19,7 +19,10 @@ class PasswordIn(BaseModel):
 @router.get("/api/auth")
 async def auth_status(request: Request):
     db = get_ctx(request).db
-    return {"authenticated": auth.is_authenticated(request), "setup_required": not auth.has_password(db)}
+    from .settings_routes import current_theme
+
+    return {"authenticated": auth.is_authenticated(request), "setup_required": not auth.has_password(db),
+            "theme": current_theme(db)}
 
 
 @router.post("/api/auth/setup")

@@ -10,8 +10,18 @@ from . import get_ctx
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
+THEMES = ("blue", "red", "cyan", "green", "yellow", "purple")
+DEFAULT_THEME = "blue"
+
+
+def current_theme(db) -> str:
+    t = db.get_setting("theme", DEFAULT_THEME)
+    return t if t in THEMES else DEFAULT_THEME
+
+
 class SettingsIn(BaseModel):
     crossfade: float | None = Field(default=None, ge=0, le=15)
+    theme: str | None = None
 
 
 class PasswordChange(BaseModel):
@@ -29,6 +39,8 @@ async def get_settings(request: Request):
     ctx = get_ctx(request)
     return {
         "crossfade": ctx.engine.crossfade,
+        "theme": current_theme(ctx.db),
+        "themes": list(THEMES),
         "volume": ctx.engine.volume,
         "storage": ctx.library.storage(),
         "media_dir": str(ctx.cfg.media_dir),
@@ -40,6 +52,11 @@ async def get_settings(request: Request):
 @router.put("/api/settings")
 async def put_settings(body: SettingsIn, request: Request):
     ctx = get_ctx(request)
+    if body.theme is not None:
+        if body.theme not in THEMES:
+            raise HTTPException(400, "unknown theme")
+        ctx.db.set_setting("theme", body.theme)
+        ctx.hub.send({"type": "theme", "theme": body.theme})
     if body.crossfade is not None:
         ctx.engine.set_crossfade(body.crossfade)
     return await get_settings(request)

@@ -95,6 +95,7 @@ cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
      - **Automatic** switches to the jack when something is plugged in.
      - A **USB sound card** appears here when you plug it in.
    - **Play test sound** checks the choice without stopping the music.
+   - **Theme** sets the page colour: blue (default), red, cyan, green, yellow or purple. It's saved on the box, so every browser uses it.
 
 ### Storage: internal, USB drive or network share
 

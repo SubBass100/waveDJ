@@ -43,7 +43,7 @@ def wait_for(pred, timeout=10.0):
 def test_auth_flow(env):
     app = create_app(Config())
     with TestClient(app) as c:
-        assert c.get("/api/auth").json() == {"authenticated": False, "setup_required": True}
+        assert c.get("/api/auth").json() == {"authenticated": False, "setup_required": True, "theme": "blue"}
         assert c.get("/api/state").status_code == 401
         assert c.post("/api/auth/setup", json={"password": "pw12"}).status_code == 200
         assert c.get("/api/state").status_code == 200
@@ -227,3 +227,15 @@ def test_resumes_after_restart(env, mp3_factory):
     with TestClient(app3) as c:
         c.post("/api/auth/login", json={"password": "secret"})
         assert c.get("/api/state").json()["state"] == "stopped"
+
+
+def test_theme_setting(client):
+    assert client.get("/api/settings").json()["theme"] == "blue"
+    assert client.get("/api/auth").json()["theme"] == "blue"
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        assert client.put("/api/settings", json={"theme": "red"}).status_code == 200
+        assert ws.receive_json() == {"type": "theme", "theme": "red"}
+    assert client.get("/api/settings").json()["theme"] == "red"
+    assert client.get("/api/auth").json()["theme"] == "red"
+    assert client.put("/api/settings", json={"theme": "pink"}).status_code == 400
