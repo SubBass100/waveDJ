@@ -1,0 +1,28 @@
+
+# --- AutoDJ shares (managed by deploy/install.sh) ---
+[music]
+   comment = AutoDJ music
+   path = /srv/autodj/media/music
+   valid users = autodj
+   force user = autodj
+   force group = autodj
+   read only = no
+   browseable = yes
+   create mask = 0664
+   directory mask = 0775
+   hide dot files = yes
+   veto files = /.*.part/
+
+[announcements]
+   comment = AutoDJ announcements, jingles and ads
+   path = /srv/autodj/media/announcements
+   valid users = autodj
+   force user = autodj
+   force group = autodj
+   read only = no
+   browseable = yes
+   create mask = 0664
+   directory mask = 0775
+   hide dot files = yes
+   veto files = /.*.part/
+# --- end AutoDJ shares ---

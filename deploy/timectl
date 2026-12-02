@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""AutoDJ time helper. Runs as root via sudo; the only privileged code path.
+
+Usage:
+  timectl set-ntp SERVER [SERVER...]   write timesyncd drop-in and restart it
+  timectl set-timezone Area/City       set the system time zone
+  timectl status                       print JSON status
+
+Every argument is strictly validated. Nothing is passed to a shell.
+"""
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+CONF_DIR = "/etc/systemd/timesyncd.conf.d"
+CONF_FILE = os.path.join(CONF_DIR, "autodj.conf")
+ZONEINFO = "/usr/share/zoneinfo"
+HOST_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+TZ_RE = re.compile(r"^[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+){0,2}$")
+
+
+def die(msg: str, code: int = 2) -> None:
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def valid_server(s: str) -> bool:
+    try:
+        ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return bool(HOST_RE.match(s))
+
+
+def run(*cmd: str) -> str:
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        die((r.stderr or r.stdout).strip() or f"{cmd[0]} failed", 1)
+    return r.stdout
+
+
+def set_ntp(servers: list) -> None:
+    if not 1 <= len(servers) <= 5:
+        die("give 1-5 NTP servers")
+    for s in servers:
+        if not valid_server(s):
+            die(f"invalid NTP server: {s}")
+    os.makedirs(CONF_DIR, exist_ok=True)
+    content = "# Managed by AutoDJ (Settings > Clock)\n[Time]\nNTP=" + " ".join(servers) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=CONF_DIR)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, CONF_FILE)
+    run("timedatectl", "set-ntp", "true")
+    run("systemctl", "restart", "systemd-timesyncd")
+
+
+def set_timezone(tz: str) -> None:
+    if not TZ_RE.match(tz) or ".." in tz:
+        die("invalid time zone")
+    path = os.path.realpath(os.path.join(ZONEINFO, tz))
+    if not path.startswith(ZONEINFO + "/") or not os.path.isfile(path):
+        die("unknown time zone")
+    run("timedatectl", "set-timezone", tz)
+
+
+def status() -> None:
+    out = {}
+    for line in run("timedatectl", "show").splitlines():
+        k, _, v = line.partition("=")
+        out[k] = v
+    print(json.dumps({"timezone": out.get("Timezone"), "synced": out.get("NTPSynchronized") == "yes",
+                      "ntp": out.get("NTP") == "yes"}))
+
+
+def main(argv: list) -> None:
+    if not argv:
+        die(__doc__)
+    cmd, args = argv[0], argv[1:]
+    if cmd == "set-ntp":
+        set_ntp(args)
+    elif cmd == "set-timezone" and len(args) == 1:
+        set_timezone(args[0])
+    elif cmd == "status" and not args:
+        status()
+    else:
+        die(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
