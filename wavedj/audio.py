@@ -26,6 +26,9 @@ from .db import DB
 log = logging.getLogger("wavedj.audio")
 
 SETTING = "audio_output"
+# PipeWire's placeholder when there is no real sound card; choosing it = silence.
+DUMMY_SINKS = {"auto_null"}
+UPDATE_HINT = "sudo ./deploy/install.sh --update"
 
 
 class AudioError(ValueError):
@@ -49,6 +52,8 @@ def outputs_from(sinks: list[dict]) -> list[dict]:
     """Turn `pactl -f json list sinks` into the choices shown in the UI."""
     out = []
     for s in sinks:
+        if s["name"] in DUMMY_SINKS:
+            continue
         name, desc = s["name"], s.get("description") or s["name"]
         ports = s.get("ports") or []
         if len(ports) > 1:
@@ -114,8 +119,10 @@ class FakePactl:
 
 
 class AudioOutput:
-    def __init__(self, cfg: Config, db: DB, pactl: Callable[..., Awaitable[str]] | None = None):
+    def __init__(self, cfg: Config, db: DB, pactl: Callable[..., Awaitable[str]] | None = None,
+                 cards_file: str = "/proc/asound/cards"):
         self.cfg = cfg
+        self.cards_file = cards_file
         self.db = db
         self.fake = cfg.audio == "fake"
         self.pactl = pactl or (FakePactl() if self.fake else self._exec_pactl)
@@ -150,8 +157,34 @@ class AudioOutput:
         sel = self.db.get_setting(SETTING)
         return sel if isinstance(sel, dict) and sel.get("sink") else None
 
+    def diagnose(self, pactl_error: str | None = None) -> dict:
+        """Why are there no outputs? Lists the sound cards Linux found."""
+        try:
+            text = open(self.cards_file).read()
+        except OSError:
+            text = ""
+        # /proc/asound/cards: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH" + a detail line
+        cards = [line.split("]:", 1)[1].strip() for line in text.splitlines() if "]:" in line]
+        if pactl_error and "not installed" in pactl_error:
+            hint = f"A sound tool is missing ({pactl_error}). Update waveDJ: {UPDATE_HINT}"
+        elif pactl_error:
+            first = pactl_error.strip().splitlines()[0] if pactl_error.strip() else pactl_error
+            hint = (f"The sound system (PipeWire) is not answering ({first}). Reboot the box; if it persists, "
+                    "run: systemctl --user -M wavedj@ status pipewire pipewire-pulse wireplumber")
+        elif not cards:
+            hint = ("Linux found no sound card. On a Wyse 3040 or another Intel Atom box, update waveDJ "
+                    f"({UPDATE_HINT}) to install the audio firmware, then reboot.")
+        else:
+            hint = ("The sound card was found but has no outputs yet. Reboot once after installing; if it "
+                    "persists, run: sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status")
+        return {"cards": cards, "hint": hint}
+
     async def state(self) -> dict:
-        sinks = await self.sinks()
+        try:
+            sinks = await self.sinks()
+        except AudioError as e:
+            return {"outputs": [], "selected": None, "now": None, "fake": self.fake,
+                    "diagnostics": self.diagnose(str(e))}
         outputs = outputs_from(sinks)
         default = await self.default_sink()
         sel = self.selected()
@@ -171,7 +204,11 @@ class AudioOutput:
                                 "label": f"{sel.get('label') or sel['sink']} (not connected)"})
         else:
             sel_id = f"{default}|" if default else None
-        return {"outputs": outputs, "selected": sel_id, "now": now, "fake": self.fake}
+        result = {"outputs": outputs, "selected": sel_id, "now": now, "fake": self.fake}
+        if not outputs_from(sinks) and not self.fake:
+            result["diagnostics"] = self.diagnose()
+            result["now"] = None
+        return result
 
     # ----------------------------------------------------------- actions
     async def select(self, output_id: str) -> dict:

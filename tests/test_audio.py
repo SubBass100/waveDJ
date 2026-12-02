@@ -143,3 +143,62 @@ def test_listen_in_survives_output_switch(env, monkeypatch):
                     break
         assert switched and continued
         assert new_pid != first_pid
+
+
+DUMMY = [{"name": "auto_null", "description": "Dummy Output", "ports": []}]
+CARDS_3040 = (" 0 [chtrt5672      ]: cht-bsw-rt5672 - cht-bsw-rt5672\n"
+              "                      Dell Inc.-Wyse 3040\n"
+              " 1 [Audio          ]: HdmiLpeAudio - Intel HDMI/DP LPE Audio\n"
+              "                      Intel HDMI/DP LPE Audio\n")
+
+
+def test_dummy_output_is_not_offered():
+    assert outputs_from(DUMMY) == []
+    assert [o["label"] for o in outputs_from(DUMMY + WYSE_SINKS[2:])] == ["USB Audio Device"]
+
+
+async def test_diagnostics_when_no_sound_card(tmp_path):
+    cards = tmp_path / "cards"
+    cards.write_text("--- no soundcards ---\n")
+    cfg = Config()
+    cfg.audio = "pactl"
+    a = AudioOutput(cfg, DB(tmp_path / "d.db"), pactl=Recorder(DUMMY, "auto_null"), cards_file=str(cards))
+    st = await a.state()
+    assert st["outputs"] == [] and st["now"] is None
+    assert st["diagnostics"]["cards"] == []
+    assert "firmware" in st["diagnostics"]["hint"] and "3040" in st["diagnostics"]["hint"]
+    # The card exists (e.g. after installing firmware) but PipeWire has no outputs yet.
+    cards.write_text(CARDS_3040)
+    st = await a.state()
+    assert st["diagnostics"]["cards"] == ["cht-bsw-rt5672 - cht-bsw-rt5672", "HdmiLpeAudio - Intel HDMI/DP LPE Audio"]
+    assert "wpctl status" in st["diagnostics"]["hint"]
+
+
+async def test_diagnostics_when_pactl_missing(tmp_path):
+    async def broken(*args):
+        raise AudioError("pactl is not installed (package pulseaudio-utils)")
+
+    cfg = Config()
+    cfg.audio = "pactl"
+    a = AudioOutput(cfg, DB(tmp_path / "e.db"), pactl=broken, cards_file=str(tmp_path / "none"))
+    st = await a.state()
+    assert st["outputs"] == [] and "install.sh --update" in st["diagnostics"]["hint"]
+    assert "pulseaudio-utils" in st["diagnostics"]["hint"]
+
+
+async def test_no_diagnostics_when_outputs_exist(tmp_path):
+    cfg = Config()
+    cfg.audio = "pactl"
+    a = AudioOutput(cfg, DB(tmp_path / "f.db"), pactl=Recorder(DUMMY + WYSE_SINKS, WYSE_SINKS[0]["name"]))
+    assert "diagnostics" not in await a.state()
+
+
+async def test_diagnostics_when_pipewire_not_running(tmp_path):
+    async def refused(*args):
+        raise AudioError("Connection failure: Connection refused\npa_context_connect() failed: Connection refused")
+
+    cfg = Config()
+    cfg.audio = "pactl"
+    a = AudioOutput(cfg, DB(tmp_path / "g.db"), pactl=refused, cards_file=str(tmp_path / "none"))
+    hint = (await a.state())["diagnostics"]["hint"]
+    assert "PipeWire" in hint and "Connection refused" in hint and "\n" not in hint

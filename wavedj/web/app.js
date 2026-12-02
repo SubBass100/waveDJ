@@ -1059,9 +1059,19 @@ async function loadAudio() {
   const a = await act(() => api('GET', '/api/audio'));
   if (!a) return;
   const sel = $('#audio-output');
+  const diag = a.diagnostics;
+  $('#audio-diag').classList.toggle('hidden', !diag);
+  sel.disabled = !!diag && !a.outputs.length;
+  $('#audio-test').disabled = !!diag;
+  if (diag) {
+    $('#audio-diag').replaceChildren(
+      h('strong', {}, 'No sound output found.'), ' ',
+      h('span', {}, `Sound cards Linux found: ${diag.cards.length ? diag.cards.join('; ') : 'none'}.`),
+      h('br'), h('span', { class: 'muted' }, diag.hint));
+  }
   sel.replaceChildren(...a.outputs.map((o) => h('option', { value: o.id, disabled: o.connected === false && o.id !== a.selected }, o.label)));
   if (a.selected) sel.value = a.selected;
-  $('#audio-now').textContent = a.now ? `Now playing through: ${a.now}${a.fake ? ' (dev mode)' : ''}` : 'No sound output found';
+  $('#audio-now').textContent = a.now ? `Now playing through: ${a.now}${a.fake ? ' (dev mode)' : ''}` : (diag ? '' : 'No sound output found');
 }
 $('#audio-output').addEventListener('change', async (e) => {
   const r = await act(() => api('PUT', '/api/audio', { id: e.target.value }), 'Sound output changed');

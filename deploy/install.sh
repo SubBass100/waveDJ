@@ -91,27 +91,88 @@ start_service() {
   return 1
 }
 
+PACKAGES=(
+  python3 python3-venv python3-pip mpv ffmpeg alsa-utils alsa-ucm-conf alsa-topology-conf
+  pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils dbus-user-session
+  samba cifs-utils exfatprogs dosfstools ntfs-3g fdisk avahi-daemon systemd-timesyncd sudo rsync
+)
+NEED_REBOOT=0
+ACPI_DIR="${WAVEDJ_ACPI_DIR:-/sys/bus/acpi/devices}"
+APT_DIR="${WAVEDJ_APT_DIR:-/etc/apt}"
+
+install_packages() {
+  say "Installing packages (this can take a few minutes)"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -q
+  apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
+}
+
+# Intel Atom boxes (e.g. Wyse 3040, Cherry Trail) play sound through Intel's
+# low-power audio DSP, which needs firmware from Debian's non-free-firmware
+# section. Ordinary HD-Audio boxes (e.g. Wyse 3030 LT) need none of this.
+has_intel_lpe_audio() {
+  grep -qsxE '808622A8|80860F28' "$ACPI_DIR"/*/hid
+}
+
+add_nonfree_firmware() {
+  local f
+  for f in "$APT_DIR/sources.list.d/debian.sources" "$APT_DIR/sources.list"; do
+    [[ -f "$f" ]] || continue
+    [[ -e "$f.wavedj.bak" ]] || cp "$f" "$f.wavedj.bak"
+    if [[ "$f" == *.sources ]]; then
+      # deb822: add to each "Components:" line that has main
+      sed -i -E '/^Components:/{/non-free-firmware/!{/[[:space:]]main([[:space:]]|$)/ s/[[:space:]]*$/ non-free-firmware/}}' "$f"
+    else
+      sed -i -E '/^deb(-src)?[[:space:]].*debian/{/non-free-firmware/!{/[[:space:]]main([[:space:]]|$)/ s/[[:space:]]*$/ non-free-firmware/}}' "$f"
+    fi
+  done
+}
+
+setup_audio_hw() {
+  has_intel_lpe_audio || return 0
+  say "Intel Atom audio detected (e.g. Wyse 3040): installing sound firmware"
+  if ! apt-cache policy firmware-sof-signed 2>/dev/null | grep -q 'Candidate: [^(]'; then
+    echo "Enabling Debian's non-free-firmware packages for the audio firmware."
+    add_nonfree_firmware
+    apt-get update -q
+  fi
+  local fw=(firmware-sof-signed firmware-intel-sound) missing=0 p
+  for p in "${fw[@]}"; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing=1
+  done
+  if ! apt-get install -y -q --no-install-recommends "${fw[@]}" alsa-ucm-conf alsa-topology-conf; then
+    warn "Could not install the audio firmware; sound may not work on this box."
+    return 0
+  fi
+  [[ $missing -eq 1 ]] && NEED_REBOOT=1
+  return 0
+}
+
+reboot_note() {
+  if [[ $NEED_REBOOT -eq 1 ]]; then
+    warn "Sound firmware was installed. Reboot once to enable sound:  sudo reboot"
+  fi
+}
+
 if [[ $UPDATE_ONLY -eq 1 ]]; then
   id wavedj >/dev/null 2>&1 || die "waveDJ is not installed yet; run without --update"
   if [[ -f "$CONF_DIR/.installed" ]]; then
+    install_packages
+    setup_audio_hw
     install_app
     say "Media folder"
     setup_media_dir
     say "Restarting waveDJ"
     if start_service; then say "Updated and restarted."; else exit 1; fi
+    reboot_note
     exit 0
   fi
   warn "The first install did not finish - running the full install instead."
 fi
 
 # ---------------------------------------------------------------- packages
-say "Installing packages (this can take a few minutes)"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q --no-install-recommends \
-  python3 python3-venv python3-pip mpv ffmpeg alsa-utils \
-  pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils dbus-user-session \
-  samba cifs-utils exfatprogs dosfstools ntfs-3g fdisk avahi-daemon systemd-timesyncd sudo rsync
+install_packages
+setup_audio_hw
 
 # -------------------------------------------------------------------- user
 say "Creating the wavedj service user"
@@ -174,6 +235,7 @@ systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
 systemctl enable wavedj
 start_service || die "installation finished, but the waveDJ service is not running (see the log above)"
 date -Is > "$CONF_DIR/.installed"
+reboot_note
 
 ip4="$(hostname -I | awk '{print $1}')"
 cat <<EOF

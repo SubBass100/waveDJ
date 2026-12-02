@@ -16,6 +16,8 @@
 
 ## 1. Install the operating system on the thin client
 
+waveDJ is designed around the **Wyse 3030 LT**: its standard sound chip works out of the box. A **Wyse 3040** also works. Its Intel Atom sound needs extra firmware, which the installer adds automatically, and one reboot after installing.
+
 The 3030 LT has a 64-bit Celeron N2807, 2 GB of RAM and 4–16 GB of internal eMMC storage. Use **Debian 13 "trixie"** as a minimal server install with no desktop. It uses about 1.5 GB of disk and very little RAM.
 
 What you need:
@@ -128,6 +130,7 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 | The page shows playing but there's no sound | In Settings → Sound output, try **Speaker** and then **Headphone jack**, pressing **Play test sound** each time. If neither works, run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
 | A USB drive shows much less space than its size | It still has an old partition layout, often from being used as an installer stick. Switch to internal storage, then use the drive again with **Erase and format** ticked. |
+| No sound outputs on a Wyse 3040 (or another Intel Atom box) | Run `sudo ./deploy/install.sh --update`, which installs Intel's audio firmware, then `sudo reboot`. If Settings → Sound output is still empty, send the output of `cat /proc/asound/cards`, `sudo dmesg \| grep -iE 'sst\|sof\|rt56\|snd'` and `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. |
 | Storage shows offline | Check the USB drive is plugged in, or the NAS is on and reachable. waveDJ retries every minute. For details, run `sudo /usr/local/lib/wavedj/storagectl status`. |
 | Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `WAVEDJ_RESCAN_MINUTES` to change this. |
 | The schedule fires at the wrong time | Settings → Clock: check the time zone and that the clock shows **synced**. |
