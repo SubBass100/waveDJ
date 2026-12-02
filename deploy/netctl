@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""waveDJ network helper. Runs as root via sudo (Settings > Network).
+
+Usage:
+  netctl status                                  JSON: interfaces, Wi-Fi, pending change
+  netctl set-dhcp IFACE
+  netctl set-static IFACE ADDR/PREFIX GATEWAY [DNS...] [--seconds=N]
+                                                 applies a static IPv4 address; it is
+                                                 reverted to DHCP after N seconds (default
+                                                 30) unless "netctl confirm" runs first
+  netctl confirm
+  netctl revert IFACE                            (run by the revert timer)
+  netctl wifi-scan                               JSON list of access points
+  netctl wifi-connect SSID [--hidden]            password on stdin (empty = open network)
+  netctl wifi-forget SSID
+
+Everything goes through NetworkManager (nmcli). Arguments are validated and no
+shell is used. Bad input exits with 2, failures with 1.
+"""
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HELPER = "/usr/local/lib/wavedj/netctl"
+PENDING_DIR = "/run/wavedj-net"
+PENDING = os.path.join(PENDING_DIR, "pending.json")
+REVERT_UNIT = "wavedj-net-revert"
+NM_CONN_DIR = "/etc/NetworkManager/system-connections"
+IFACE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,15}$")
+DEFAULT_SECONDS = 30
+
+
+class Fail(Exception):
+    pass
+
+
+def die(msg, code=2):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def run(*cmd, input=None, check=True):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, input=input)
+    except FileNotFoundError:
+        if check:
+            raise Fail(f"{cmd[0]} is not installed")
+        return ""
+    if check and r.returncode != 0:
+        raise Fail((r.stderr or r.stdout).strip() or f"{cmd[0]} failed")
+    return r.stdout
+
+
+# ------------------------------------------------------------- parsing
+def split_terse(line):
+    """Split one line of `nmcli -t` output: ':' separates fields, '\\:' and '\\\\' are escapes."""
+    fields, cur, i = [], "", 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line):
+            cur += line[i + 1]
+            i += 2
+            continue
+        if c == ":":
+            fields.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    fields.append(cur)
+    return fields
+
+
+def parse_scan(text, saved=()):
+    """`nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,CHAN dev wifi list` -> best entry per SSID."""
+    best = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        f = split_terse(line)
+        if len(f) < 5:
+            continue
+        in_use, ssid, signal, security, chan = f[:5]
+        if not ssid:
+            continue  # hidden network
+        try:
+            sig = int(signal or 0)
+        except ValueError:
+            sig = 0
+        entry = {"ssid": ssid, "signal": sig, "security": "" if security in ("", "--") else security,
+                 "channel": chan, "in_use": in_use.strip() == "*", "saved": ssid in saved}
+        old = best.get(ssid)
+        if old is None or entry["in_use"] or (sig > old["signal"] and not old["in_use"]):
+            best[ssid] = entry
+    return sorted(best.values(), key=lambda e: (not e["in_use"], -e["signal"], e["ssid"].lower()))
+
+
+# ---------------------------------------------------------- validation
+def validate_iface(name):
+    if not IFACE_RE.match(name or ""):
+        die("invalid interface name")
+    return name
+
+
+def validate_static(cidr, gateway, dns):
+    try:
+        iface = ipaddress.IPv4Interface(cidr)
+    except ValueError:
+        die("invalid address/prefix")
+    if not 8 <= iface.network.prefixlen <= 30:
+        die("prefix must be between /8 and /30")
+    if iface.ip in (iface.network.network_address, iface.network.broadcast_address):
+        die("that address is the network or broadcast address")
+    try:
+        gw = ipaddress.IPv4Address(gateway)
+    except ValueError:
+        die("invalid gateway")
+    if gw not in iface.network or gw == iface.ip:
+        die("the gateway must be another address in the same network")
+    if len(dns) > 3:
+        die("at most 3 DNS servers")
+    servers = []
+    for d in dns:
+        try:
+            servers.append(str(ipaddress.IPv4Address(d)))
+        except ValueError:
+            die(f"invalid DNS server: {d}")
+    return str(iface), str(gw), servers
+
+
+def validate_ssid(ssid):
+    raw = (ssid or "").encode()
+    if not 1 <= len(raw) <= 32 or any(ord(c) < 32 or ord(c) == 127 for c in ssid):
+        die("invalid network name")
+    return ssid
+
+
+def validate_psk(psk):
+    if psk and (not 8 <= len(psk) <= 63 or any(ord(c) < 32 or ord(c) == 127 for c in psk)):
+        die("the Wi-Fi password must be 8-63 characters")
+    return psk
+
+
+# ------------------------------------------------------------- queries
+def nm_running():
+    return run("nmcli", "-t", "-f", "RUNNING", "general", check=False).strip() == "running"
+
+
+def devices():
+    out = []
+    for line in run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status").splitlines():
+        f = split_terse(line)
+        if len(f) >= 4 and f[1] in ("ethernet", "wifi"):
+            out.append({"name": f[0], "type": f[1], "state": f[2], "connection": f[3] or None})
+    return out
+
+
+def dev_details(name):
+    info = {"address": None, "gateway": None, "dns": []}
+    for line in run("nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show", name, check=False).splitlines():
+        key, _, val = line.partition(":")
+        if key.startswith("IP4.ADDRESS") and not info["address"]:
+            info["address"] = val or None
+        elif key == "IP4.GATEWAY":
+            info["gateway"] = val or None
+        elif key.startswith("IP4.DNS") and val:
+            info["dns"].append(val)
+    return info
+
+
+def conn_method(conn):
+    if not conn:
+        return None
+    m = run("nmcli", "-g", "ipv4.method", "con", "show", conn, check=False).strip()
+    return {"auto": "dhcp", "manual": "static"}.get(m, m or None)
+
+
+def wifi_current(name):
+    for line in run("nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL", "dev", "wifi", "list", "ifname", name,
+                    "--rescan", "no", check=False).splitlines():
+        f = split_terse(line)
+        if len(f) >= 3 and f[0].strip() == "*":
+            return f[1], int(f[2] or 0)
+    return None, None
+
+
+def pending():
+    try:
+        with open(PENDING) as fh:
+            p = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    p["remaining"] = max(0, round(p.get("deadline", 0) - time.time()))
+    return p
+
+
+def status():
+    if not nm_running():
+        return {"managed": False, "message": "NetworkManager is not running yet - reboot once after installing.",
+                "interfaces": [], "pending": None, "has_wifi": False}
+    devs = devices()
+    unmanaged = [d for d in devs if d["state"] == "unmanaged"]
+    for d in devs:
+        d.update(dev_details(d["name"]))
+        d["method"] = conn_method(d["connection"])
+        if d["type"] == "wifi":
+            d["ssid"], d["signal"] = wifi_current(d["name"])
+    msg = None
+    if unmanaged and len(unmanaged) == len(devs):
+        msg = "The network is still handled by the old configuration - reboot once to let waveDJ manage it."
+    return {"managed": msg is None, "message": msg, "interfaces": devs, "pending": pending(),
+            "has_wifi": any(d["type"] == "wifi" for d in devs)}
+
+
+# ------------------------------------------------------------- actions
+def device(name):
+    for d in devices():
+        if d["name"] == name:
+            return d
+    die("no such network interface")
+
+
+def connection_for(name):
+    d = device(name)
+    if d["state"] == "unmanaged":
+        raise Fail("this interface is not managed by NetworkManager yet - reboot once after installing")
+    if d["connection"]:
+        return d["connection"]
+    if d["type"] != "ethernet":
+        raise Fail("connect to a Wi-Fi network first")
+    conn = f"wavedj-{name}"
+    run("nmcli", "con", "add", "type", "ethernet", "ifname", name, "con-name", conn)
+    return conn
+
+
+def stop_revert_timer():
+    for unit in (f"{REVERT_UNIT}.timer", f"{REVERT_UNIT}.service"):
+        run("systemctl", "stop", unit, check=False)
+    run("systemctl", "reset-failed", f"{REVERT_UNIT}.timer", f"{REVERT_UNIT}.service", check=False)
+
+
+def clear_pending():
+    stop_revert_timer()
+    try:
+        os.unlink(PENDING)
+    except FileNotFoundError:
+        pass
+
+
+def set_dhcp(name, clear=True):
+    conn = connection_for(name)
+    run("nmcli", "con", "modify", conn, "ipv4.method", "auto", "ipv4.addresses", "", "ipv4.gateway", "",
+        "ipv4.dns", "", "ipv4.ignore-auto-dns", "no")
+    if clear:
+        clear_pending()
+    run("nmcli", "--wait", "20", "con", "up", conn, check=False)
+
+
+def set_static(name, cidr, gateway, dns, seconds):
+    conn = connection_for(name)
+    clear_pending()
+    os.makedirs(PENDING_DIR, exist_ok=True)
+    with open(PENDING, "w") as fh:
+        json.dump({"iface": name, "address": cidr, "deadline": time.time() + seconds, "seconds": seconds}, fh)
+    run("systemd-run", f"--unit={REVERT_UNIT}", f"--on-active={seconds}", "--timer-property=AccuracySec=1s",
+        HELPER, "revert", name)
+    run("nmcli", "con", "modify", conn, "ipv4.method", "manual", "ipv4.addresses", cidr, "ipv4.gateway", gateway,
+        "ipv4.dns", " ".join(dns), "ipv4.ignore-auto-dns", "yes" if dns else "no")
+    run("nmcli", "--wait", "20", "con", "up", conn, check=False)
+
+
+def confirm():
+    if not os.path.exists(PENDING):
+        die("nothing to confirm")
+    clear_pending()
+
+
+def revert(name):
+    try:
+        os.unlink(PENDING)
+    except FileNotFoundError:
+        pass
+    set_dhcp(name, clear=False)
+
+
+# ---------------------------------------------------------------- wifi
+def wifi_device():
+    for d in devices():
+        if d["type"] == "wifi":
+            return d["name"]
+    raise Fail("this box has no Wi-Fi adapter")
+
+
+def saved_wifi():
+    """{ssid: connection name} of saved Wi-Fi connections."""
+    out = {}
+    for line in run("nmcli", "-t", "-f", "NAME,TYPE", "con", "show", check=False).splitlines():
+        f = split_terse(line)
+        if len(f) >= 2 and f[1] in ("802-11-wireless", "wifi"):
+            ssid = run("nmcli", "-g", "802-11-wireless.ssid", "con", "show", f[0], check=False).strip()
+            if ssid:
+                out[ssid] = f[0]
+    return out
+
+
+def wifi_scan():
+    dev = wifi_device()
+    run("nmcli", "radio", "wifi", "on", check=False)
+    text = run("nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,CHAN", "dev", "wifi", "list",
+               "ifname", dev, "--rescan", "yes")
+    return parse_scan(text, saved=set(saved_wifi()))
+
+
+def conn_id(ssid):
+    return "wavedj-wifi-" + hashlib.sha1(ssid.encode()).hexdigest()[:10]
+
+
+def keyfile_value(s):
+    """Escape a string for a GLib key file value."""
+    s = s.replace("\\", "\\\\")
+    if s.startswith(" "):
+        s = "\\s" + s[1:]
+    return s
+
+
+def keyfile(ssid, psk, hidden):
+    if re.fullmatch(r"[A-Za-z0-9 _.\-+@!#$%&()*,/?=\[\]{}|~^'\"<>`]+", ssid) and ssid == ssid.strip():
+        ssid_line = ssid
+    else:
+        ssid_line = "".join(f"{b};" for b in ssid.encode())  # byte-list form, safe for any SSID
+    lines = ["[connection]", f"id={conn_id(ssid)}", f"uuid={uuid.uuid4()}", "type=wifi", "autoconnect=true", "",
+             "[wifi]", "mode=infrastructure", f"ssid={ssid_line}"]
+    if hidden:
+        lines.append("hidden=true")
+    if psk:
+        lines += ["", "[wifi-security]", "key-mgmt=wpa-psk", f"psk={keyfile_value(psk)}"]
+    lines += ["", "[ipv4]", "method=auto", "", "[ipv6]", "method=auto", ""]
+    return "\n".join(lines)
+
+
+def wifi_connect(ssid, hidden, psk):
+    dev = wifi_device()
+    run("nmcli", "radio", "wifi", "on", check=False)
+    for name in [saved_wifi().get(ssid), conn_id(ssid)]:
+        if name:
+            run("nmcli", "con", "delete", name, check=False)
+    os.makedirs(NM_CONN_DIR, exist_ok=True)
+    path = os.path.join(NM_CONN_DIR, conn_id(ssid) + ".nmconnection")
+    fd, tmp = tempfile.mkstemp(dir=NM_CONN_DIR, prefix=".wavedj-")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(keyfile(ssid, psk, hidden))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    run("nmcli", "con", "reload")
+    try:
+        run("nmcli", "--wait", "45", "con", "up", "id", conn_id(ssid), "ifname", dev)
+    except Fail as e:
+        run("nmcli", "con", "delete", conn_id(ssid), check=False)
+        msg = str(e)
+        if "Secrets were required" in msg or "802-1x" in msg or "psk" in msg.lower():
+            msg = "could not connect - check the Wi-Fi password"
+        raise Fail(msg) from None
+
+
+def wifi_forget(ssid):
+    names = {n for s, n in saved_wifi().items() if s == ssid}
+    if not names:
+        die("that network is not saved")
+    for n in names:
+        run("nmcli", "con", "delete", n)
+
+
+# ---------------------------------------------------------------- main
+def main(argv):
+    if not argv:
+        die(__doc__)
+    cmd, args = argv[0], argv[1:]
+    flags = {a.split("=", 1)[0]: (a.split("=", 1)[1] if "=" in a else "") for a in args if a.startswith("--")}
+    pos = [a for a in args if not a.startswith("--")]
+    allowed = {"set-static": {"--seconds"}, "wifi-connect": {"--hidden"}}
+    if set(flags) - allowed.get(cmd, set()):
+        die("unknown option")
+    try:
+        if cmd == "status" and not args:
+            print(json.dumps(status()))
+        elif cmd == "set-dhcp" and len(pos) == 1:
+            set_dhcp(validate_iface(pos[0]))
+        elif cmd == "set-static" and len(pos) >= 3:
+            seconds = flags.get("--seconds") or str(DEFAULT_SECONDS)
+            if not seconds.isdigit() or not 5 <= int(seconds) <= 600:
+                die("--seconds must be 5-600")
+            name = validate_iface(pos[0])
+            cidr, gw, dns = validate_static(pos[1], pos[2], pos[3:])
+            set_static(name, cidr, gw, dns, int(seconds))
+        elif cmd == "confirm" and not args:
+            confirm()
+        elif cmd == "revert" and len(pos) == 1:
+            revert(validate_iface(pos[0]))
+        elif cmd == "wifi-scan" and not args:
+            print(json.dumps(wifi_scan()))
+        elif cmd == "wifi-connect" and len(pos) == 1:
+            ssid = validate_ssid(pos[0])
+            psk = validate_psk(sys.stdin.read().split("\n")[0])
+            wifi_connect(ssid, "--hidden" in flags, psk)
+        elif cmd == "wifi-forget" and len(pos) == 1:
+            wifi_forget(validate_ssid(pos[0]))
+        else:
+            die(__doc__)
+    except Fail as e:
+        die(str(e), 1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -197,6 +197,35 @@
         <p class="muted small">Automatic switches to the headphone jack when something is plugged in.
           Pick Speaker or Headphone jack to force one.</p>
       </div>
+      <div class="card" id="net-card">
+        <h3>Network</h3>
+        <p class="small error hidden" id="net-msg"></p>
+        <div id="net-ifaces" class="small"></div>
+        <form id="net-form">
+          <label>Interface <select id="net-iface"></select></label>
+          <div class="net-method">
+            <label class="radio"><input type="radio" name="net-method" value="dhcp"> DHCP (automatic)</label>
+            <label class="radio"><input type="radio" name="net-method" value="static"> Static</label>
+          </div>
+          <div id="net-static" class="hidden">
+            <label>IP address <input id="net-addr" placeholder="192.168.1.50" autocomplete="off"></label>
+            <label>Prefix or netmask <input id="net-prefix" placeholder="24 or 255.255.255.0" autocomplete="off"></label>
+            <label>Gateway <input id="net-gw" placeholder="192.168.1.1" autocomplete="off"></label>
+            <label>DNS servers <input id="net-dns" placeholder="192.168.1.1, 1.1.1.1" autocomplete="off"></label>
+          </div>
+          <button class="btn primary">Apply</button>
+          <p class="muted small">A static address must be confirmed within 30 seconds, otherwise the box goes back to DHCP.</p>
+        </form>
+        <div id="wifi-box" class="hidden">
+          <h4>Wi-Fi</h4>
+          <p id="wifi-current" class="small"></p>
+          <div class="storage-actions">
+            <button type="button" class="btn" id="wifi-scan">Scan for networks</button>
+            <button type="button" class="btn ghost" id="wifi-hidden">Join hidden network…</button>
+          </div>
+          <ul class="list" id="wifi-list"></ul>
+        </div>
+      </div>
       <form class="card" id="form-time">
         <h3>Clock</h3>
         <p id="time-status" class="muted"></p>
@@ -233,6 +262,12 @@
   </section>
 </main>
 
+<div id="net-pending" class="netbar hidden">
+  <span id="net-pending-text"></span>
+  <span id="net-pending-link"></span>
+  <button class="btn primary small" id="net-keep">Keep these settings</button>
+  <button class="btn ghost small" id="net-undo">Undo now</button>
+</div>
 <div id="preview" class="previewbar hidden">
   <span class="muted">Preview</span>
   <strong id="preview-title"></strong>

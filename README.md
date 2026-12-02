@@ -95,6 +95,12 @@ cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
      - **Automatic** switches to the jack when something is plugged in.
      - A **USB sound card** appears here when you plug it in.
    - **Play test sound** checks the choice without stopping the music.
+   - **Network**:
+     - Choose **DHCP** or a **Static** address for the wired port (or Wi-Fi). The static fields start out filled with the current address, so one click makes it permanent.
+     - A static change has to be confirmed with **Keep these settings** within 30 seconds, or the box goes back to DHCP by itself, so a typo can't lock you out.
+     - If the address changes, open the new address (or `http://wavedj.local/`) and press Keep there.
+     - If the box has a Wi-Fi adapter, the **Wi-Fi** section can scan for networks, connect (asking for the password), join a hidden network, and forget saved ones.
+     - After the first install or update that adds this, reboot once so NetworkManager takes over the network.
    - **Theme** sets the page colour: blue (default), red, cyan, green, yellow or purple. It's saved on the box, so every browser uses it.
 
 ### Storage: internal, USB drive or network share
@@ -132,6 +138,8 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
 | A USB drive shows much less space than its size | It still has an old partition layout, often from being used as an installer stick. Switch to internal storage, then use the drive again with **Erase and format** ticked. |
 | No sound outputs on a Wyse 3040 (or another Intel Atom box) | Run `sudo ./deploy/install.sh --update`, which installs Intel's audio firmware, then `sudo reboot`. If Settings → Sound output is still empty, send the output of `cat /proc/asound/cards`, `sudo dmesg \| grep -iE 'sst\|sof\|rt56\|snd'` and `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. |
+| Locked out after changing the network | Wait 30 seconds: an unconfirmed static address goes back to DHCP by itself. If you confirmed a wrong address, look the box up in your router's DHCP or client list, or plug in a monitor and keyboard and run `sudo nmcli con modify "Wired connection 1" ipv4.method auto ipv4.addresses "" ipv4.gateway ""` and then `sudo nmcli con up "Wired connection 1"`. |
+| Settings → Network says to reboot | NetworkManager takes over from the old network configuration at the next boot: `sudo reboot`. |
 | Storage shows offline | Check the USB drive is plugged in, or the NAS is on and reachable. waveDJ retries every minute. For details, run `sudo /usr/local/lib/wavedj/storagectl status`. |
 | Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `WAVEDJ_RESCAN_MINUTES` to change this. |
 | The schedule fires at the wrong time | Settings → Clock: check the time zone and that the clock shows **synced**. |
@@ -163,10 +171,11 @@ Browser ──HTTP/WebSocket──> FastAPI (one Python process, asyncio)
 - **Clock and storage changes:** the web app runs unprivileged. It changes system settings only through two small root helpers in `/usr/local/lib/wavedj/`, the only programs sudo lets it run. Both strictly validate their arguments.
   - `timectl` sets the time zone and NTP servers.
   - `storagectl` formats and mounts USB drives and SMB shares on `/srv/wavedj/media` and keeps `/etc/fstab` up to date.
+  - `netctl` changes IP settings and Wi-Fi through NetworkManager. A static address arms a systemd timer that reverts to DHCP unless it's confirmed, even if waveDJ itself has stopped.
 - **Offline protection:** every storage location holds a `.wavedj-media` marker file. When it is missing, the library is never pruned, so an unplugged drive can't wipe your playlists.
 - **Resources:** about 150 MB of RAM in total, and a few percent of the N2807's CPU while playing.
 
-Code map: `wavedj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `storage.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, and the `timectl` / `storagectl` root helpers).
+Code map: `wavedj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `storage.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, and the `timectl` / `storagectl` / `netctl` root helpers).
 
 ## 6. Development
 

@@ -233,3 +233,17 @@ dialog .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-t
   border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; font-size: .85rem; color: var(--text); }
 .swatch i { width: 18px; height: 18px; border-radius: 50%; display: inline-block; }
 .swatch.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+/* network */
+.net-method { display: flex; gap: 1rem; }
+.radio { flex-direction: row !important; align-items: center; gap: .35rem !important; cursor: pointer; }
+#net-form { display: flex; flex-direction: column; gap: .5rem; }
+#net-static { display: flex; flex-direction: column; gap: .5rem; }
+#net-static.hidden { display: none; }
+.net-if { padding: .4rem .6rem; background: var(--panel-2); border-radius: 8px; margin-bottom: .35rem; }
+#wifi-list li { align-items: center; }
+#wifi-list .sig { font-family: monospace; color: var(--accent); letter-spacing: -1px; }
+#wifi-list .ssid { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.netbar { position: fixed; top: 0; left: 0; right: 0; z-index: 45; display: flex; flex-wrap: wrap; align-items: center;
+  gap: .6rem; padding: .6rem 1rem; background: #3a2a05; border-bottom: 2px solid var(--ann); color: #fff; }
+.netbar a { color: #fde68a; font-weight: 600; }

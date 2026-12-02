@@ -172,6 +172,7 @@ async function start() {
     setInterval(tickProgress, 250);
   }
   showTab(location.hash.slice(1) || 'player');
+  refreshNetwork();
 }
 
 // ---------------------------------------------------------------- websocket
@@ -224,6 +225,10 @@ function onMessage(msg) {
       break;
     case 'sets':
       loadSets();
+      break;
+    case 'network':
+      if (msg.error) toast(`Network change failed: ${msg.error}`, true);
+      refreshNetwork();
       break;
     case 'theme':
       applyTheme(msg.theme);
@@ -1069,6 +1074,7 @@ async function loadSettings() {
   $('#storage').replaceChildren(s.listen_error ? h('p', { class: 'error small' }, 'Listen-in: ' + s.listen_error) : '');
   loadStorage();
   loadAudio();
+  loadNetwork();
   $('#about').textContent = `waveDJ ${s.version} — Wireless Automated Voice & Entertainment DJ · media folder ${s.media_dir}`;
 }
 const gb = (b) => (b / 1e9).toFixed(b > 1e10 ? 0 : 1) + ' GB';
@@ -1076,6 +1082,147 @@ function renderTimeStatus(t) {
   const sync = t.synced ? `synced ✓${t.server ? ' via ' + t.server : ''}` : t.synced === false ? 'not synced yet (check network / NTP server)' : 'sync status unknown';
   $('#time-status').textContent = `Box time ${t.now.slice(0, 19).replace('T', ' ')} · ${sync}${t.fake ? ' (dev mode)' : ''}`;
 }
+
+// ----------------------------------------------------------------- network
+S.net = null;
+let netTimer = null;
+async function refreshNetwork() {
+  const n = await api('GET', '/api/network').catch(() => null);
+  if (!n) return;
+  S.net = n;
+  setPending(n.pending);
+  if (S.tab === 'settings') renderNetwork();
+}
+async function loadNetwork() { await refreshNetwork(); renderNetwork(); }
+
+function setPending(p) {
+  clearInterval(netTimer);
+  if (!p) { $('#net-pending').classList.add('hidden'); S.netPending = null; return; }
+  S.netPending = { ...p, until: Date.now() + p.remaining * 1000 };
+  const ip = (p.address || '').split('/')[0];
+  const link = $('#net-pending-link');
+  link.replaceChildren();
+  if (ip && location.hostname !== ip && !location.hostname.endsWith('.local')) {
+    link.append('Open ', h('a', { href: `http://${ip}/` }, `http://${ip}/`), ' and press Keep there.');
+  }
+  const tick = () => {
+    const left = Math.max(0, Math.round((S.netPending.until - Date.now()) / 1000));
+    $('#net-pending-text').textContent = `New network settings for ${p.iface} (${p.address}). Keep them within ${left}s, or the box goes back to DHCP.`;
+    if (left <= 0) {
+      clearInterval(netTimer);
+      $('#net-pending').classList.add('hidden');
+      toast('The static address was not confirmed, so the box went back to DHCP.', true);
+      setTimeout(refreshNetwork, 3000);
+    }
+  };
+  $('#net-pending').classList.remove('hidden');
+  tick();
+  netTimer = setInterval(tick, 1000);
+}
+$('#net-keep').addEventListener('click', async () => {
+  if (await act(() => api('POST', '/api/network/confirm'), 'Network settings kept')) setPending(null);
+});
+$('#net-undo').addEventListener('click', async () => {
+  const p = S.netPending;
+  if (!p) return;
+  setPending(null);
+  act(() => api('POST', '/api/network/ip', { iface: p.iface, method: 'dhcp' }), 'Back to DHCP');
+});
+
+const bars = (sig) => ['▂', '▄', '▆', '█'].map((b, i) => (sig >= [1, 35, 60, 80][i] ? b : '·')).join('');
+function renderNetwork() {
+  const n = S.net;
+  if (!n) return;
+  $('#net-msg').classList.toggle('hidden', !n.message);
+  $('#net-msg').textContent = n.message || '';
+  $('#net-form').classList.toggle('hidden', !n.interfaces.length);
+  $('#net-ifaces').replaceChildren(...n.interfaces.map((i) => h('div', { class: 'net-if' },
+    h('strong', {}, `${i.type === 'wifi' ? 'Wi-Fi' : 'Wired'} (${i.name})`), ' · ',
+    i.address ? `${i.address} via ${i.gateway || '—'} · ${i.method === 'static' ? 'static' : 'DHCP'}` : i.state)));
+  const sel = $('#net-iface');
+  const cur = sel.value;
+  sel.replaceChildren(...n.interfaces.filter((i) => i.connection || i.type === 'ethernet')
+    .map((i) => h('option', { value: i.name }, `${i.type === 'wifi' ? 'Wi-Fi' : 'Wired'} (${i.name})`)));
+  if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  if (!document.activeElement?.closest('#net-form')) fillNetForm();
+  // Wi-Fi
+  $('#wifi-box').classList.toggle('hidden', !n.has_wifi);
+  const w = n.interfaces.find((i) => i.type === 'wifi');
+  $('#wifi-current').textContent = w && w.ssid ? `Connected to “${w.ssid}” ${bars(w.signal || 0)}` : 'Not connected to Wi-Fi.';
+}
+function fillNetForm() {
+  const i = S.net?.interfaces.find((x) => x.name === $('#net-iface').value);
+  if (!i) return;
+  const method = i.method === 'static' ? 'static' : 'dhcp';
+  $$('input[name=net-method]').forEach((r) => { r.checked = r.value === method; });
+  $('#net-static').classList.toggle('hidden', method !== 'static');
+  const [addr, prefix] = (i.address || '').split('/');
+  $('#net-addr').value = addr || '';
+  $('#net-prefix').value = prefix || '24';
+  $('#net-gw').value = i.gateway || '';
+  $('#net-dns').value = (i.dns || []).join(', ');
+}
+$('#net-iface').addEventListener('change', fillNetForm);
+$$('input[name=net-method]').forEach((r) => r.addEventListener('change', () => {
+  $('#net-static').classList.toggle('hidden', $('input[name=net-method]:checked').value !== 'static');
+}));
+$('#net-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const method = $('input[name=net-method]:checked')?.value || 'dhcp';
+  const body = { iface: $('#net-iface').value, method };
+  if (method === 'static') {
+    Object.assign(body, { address: $('#net-addr').value, prefix: $('#net-prefix').value,
+      gateway: $('#net-gw').value, dns: $('#net-dns').value });
+  }
+  const r = await act(() => api('POST', '/api/network/ip', body), method === 'dhcp' ? 'Switching to DHCP…' : null);
+  if (r && r.pending) setPending(r.pending);
+});
+
+function renderWifiList(nets) {
+  $('#wifi-list').replaceChildren(...(nets.length ? nets.map((n) => h('li', {},
+    h('span', { class: 'sig', title: `${n.signal}%` }, bars(n.signal)),
+    h('span', { class: 'ssid' }, n.ssid, n.security ? ' 🔒' : '', n.in_use ? h('span', { class: 'muted small' }, ' · connected') : ''),
+    n.in_use ? '' : h('button', { class: 'btn small', onclick: () => wifiConnect(n.ssid, !!n.security, false) }, 'Connect'),
+    n.saved ? h('button', { class: 'btn small ghost', onclick: async () => {
+      if (await confirmBox(`Forget “${n.ssid}”?`, 'Forget')) {
+        await act(() => api('POST', '/api/network/wifi/forget', { ssid: n.ssid }), 'Network forgotten');
+        scanWifi();
+      }
+    } }, 'Forget') : '')) : [h('li', { class: 'muted' }, 'No networks found.')]));
+}
+async function scanWifi() {
+  $('#wifi-scan').disabled = true;
+  $('#wifi-scan').textContent = 'Scanning…';
+  const nets = await act(() => api('GET', '/api/network/wifi/scan'));
+  $('#wifi-scan').disabled = false;
+  $('#wifi-scan').textContent = 'Scan for networks';
+  if (nets) renderWifiList(nets);
+}
+async function wifiConnect(ssid, secured, hidden) {
+  let password = '';
+  if (secured) {
+    const v = await dialog(`Connect to “${ssid}”`, [
+      { name: 'password', label: 'Wi-Fi password', type: 'password', required: true },
+    ], 'Connect');
+    if (!v) return;
+    password = v.password;
+  }
+  toast(`Connecting to “${ssid}”…`);
+  const r = await act(() => api('POST', '/api/network/wifi/connect', { ssid, password, hidden }), `Connected to “${ssid}”`);
+  if (r) { S.net = r; renderNetwork(); scanWifi(); }
+}
+$('#wifi-scan').addEventListener('click', scanWifi);
+$('#wifi-hidden').addEventListener('click', async () => {
+  const v = await dialog('Join a hidden network', [
+    { name: 'ssid', label: 'Network name (SSID)', required: true },
+    { name: 'password', label: 'Password (leave empty for an open network)', type: 'password' },
+  ], 'Connect');
+  if (!v) return;
+  toast(`Connecting to “${v.ssid}”…`);
+  const r = await act(() => api('POST', '/api/network/wifi/connect', { ssid: v.ssid, password: v.password, hidden: true }),
+    `Connected to “${v.ssid}”`);
+  if (r) { S.net = r; renderNetwork(); }
+});
 
 // ------------------------------------------------------------ sound output
 async function loadAudio() {

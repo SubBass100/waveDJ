@@ -37,5 +37,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("WAVEDJ_DECK", "fake")
     monkeypatch.setenv("WAVEDJ_TIMECTL", "fake")
     monkeypatch.setenv("WAVEDJ_AUDIO", "fake")
+    monkeypatch.setenv("WAVEDJ_NETCTL", "fake")
     monkeypatch.setenv("WAVEDJ_FAKE_SPEED", "1")
     return {"data": data, "media": media}

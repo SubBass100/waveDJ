@@ -45,7 +45,8 @@ install_app() {
   # Root helpers for Settings > Clock and Settings > Storage; sudo allows nothing else.
   install -D -m 0755 "$SRC_DIR/deploy/timectl" "$HELPER_DIR/timectl"
   install -D -m 0755 "$SRC_DIR/deploy/storagectl" "$HELPER_DIR/storagectl"
-  echo "wavedj ALL=(root) NOPASSWD: $HELPER_DIR/timectl, $HELPER_DIR/storagectl" > /etc/sudoers.d/wavedj.new
+  install -D -m 0755 "$SRC_DIR/deploy/netctl" "$HELPER_DIR/netctl"
+  echo "wavedj ALL=(root) NOPASSWD: $HELPER_DIR/timectl, $HELPER_DIR/storagectl, $HELPER_DIR/netctl" > /etc/sudoers.d/wavedj.new
   chmod 440 /etc/sudoers.d/wavedj.new
   visudo -cf /etc/sudoers.d/wavedj.new >/dev/null || die "sudoers check failed"
   mv /etc/sudoers.d/wavedj.new /etc/sudoers.d/wavedj
@@ -95,8 +96,11 @@ PACKAGES=(
   python3 python3-venv python3-pip mpv ffmpeg alsa-utils alsa-ucm-conf alsa-topology-conf
   pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils dbus-user-session
   samba cifs-utils exfatprogs dosfstools ntfs-3g fdisk avahi-daemon systemd-timesyncd sudo rsync
+  network-manager wpasupplicant wireless-regdb
 )
 NEED_REBOOT=0
+REBOOT_REASONS=()
+NET_IFACES_FILE="${WAVEDJ_IFACES_FILE:-/etc/network/interfaces}"
 ACPI_DIR="${WAVEDJ_ACPI_DIR:-/sys/bus/acpi/devices}"
 APT_DIR="${WAVEDJ_APT_DIR:-/etc/apt}"
 
@@ -144,13 +148,82 @@ setup_audio_hw() {
     warn "Could not install the audio firmware; sound may not work on this box."
     return 0
   fi
-  [[ $missing -eq 1 ]] && NEED_REBOOT=1
+  if [[ $missing -eq 1 ]]; then NEED_REBOOT=1; REBOOT_REASONS+=("enable sound"); fi
   return 0
+}
+
+# Hand the network from ifupdown to NetworkManager (Settings > Network). The
+# old stanzas are commented out, not deleted (backup kept); NetworkManager
+# takes over with DHCP at the next boot, so an SSH session is never cut.
+migrate_to_networkmanager() {
+  local f="$NET_IFACES_FILE" tmp
+  [[ -f "$f" ]] || return 0
+  if grep -qE '^[[:space:]]*wpa-(ssid|psk|conf)' "$f"; then
+    # Wi-Fi was set up by the Debian installer here; taking it away would leave
+    # the box offline after a reboot. Leave it alone and explain.
+    warn "Wi-Fi is configured in $f, so the network is left as it is."
+    warn "Settings > Network needs NetworkManager: connect a network cable, comment out the Wi-Fi lines in $f, run this installer again and reboot."
+    return 0
+  fi
+  tmp="$(mktemp)"
+  awk '
+    /^[[:space:]]*#/ { print; next }
+    /^(auto|allow-hotplug|allow-auto)[[:space:]]/ {
+      keep = ""; other = 0
+      for (i = 2; i <= NF; i++) { if ($i == "lo") keep = "lo"; else other++ }
+      if (other) {
+        if (keep != "") print $1 " lo"
+        print "# waveDJ: managed by NetworkManager now: " $0
+        inblock = 0; next
+      }
+    }
+    /^iface[[:space:]]/ {
+      if ($2 != "lo") { print "# waveDJ: managed by NetworkManager now: " $0; inblock = 1; next }
+      inblock = 0
+    }
+    /^[[:space:]]+[^[:space:]]/ { if (inblock) { print "# waveDJ: managed by NetworkManager now: " $0; next } }
+    /^[^[:space:]]/ { inblock = 0 }
+    { print }
+  ' "$f" > "$tmp"
+  if cmp -s "$f" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  [[ -e "$f.wavedj.bak" ]] || cp "$f" "$f.wavedj.bak"
+  cat "$tmp" > "$f"
+  rm -f "$tmp"
+  NEED_REBOOT=1
+  REBOOT_REASONS+=("let waveDJ manage the network")
+}
+
+# Wi-Fi adapters usually need non-free firmware. Install the common packages
+# when the box has a PCI network controller or a wireless device.
+has_wifi_hw() {
+  grep -qs '^0x0280' /sys/bus/pci/devices/*/class || compgen -G "/sys/class/ieee80211/*" >/dev/null
+}
+
+setup_wifi_hw() {
+  has_wifi_hw || return 0
+  say "Wi-Fi adapter detected: installing Wi-Fi firmware"
+  if ! apt-cache policy firmware-iwlwifi 2>/dev/null | grep -q 'Candidate: [^(]'; then
+    add_nonfree_firmware
+    apt-get update -q
+  fi
+  apt-get install -y -q --no-install-recommends firmware-iwlwifi firmware-realtek firmware-atheros \
+    firmware-brcm80211 firmware-misc-nonfree || warn "Could not install all Wi-Fi firmware packages."
+  return 0
+}
+
+setup_network() {
+  migrate_to_networkmanager
+  setup_wifi_hw
+  systemctl enable NetworkManager >/dev/null 2>&1 || true
 }
 
 reboot_note() {
   if [[ $NEED_REBOOT -eq 1 ]]; then
-    warn "Sound firmware was installed. Reboot once to enable sound:  sudo reboot"
+    local IFS=", "
+    warn "Reboot once to ${REBOOT_REASONS[*]}:  sudo reboot"
   fi
 }
 
@@ -159,6 +232,7 @@ if [[ $UPDATE_ONLY -eq 1 ]]; then
   if [[ -f "$CONF_DIR/.installed" ]]; then
     install_packages
     setup_audio_hw
+    setup_network
     install_app
     say "Media folder"
     setup_media_dir
@@ -173,6 +247,7 @@ fi
 # ---------------------------------------------------------------- packages
 install_packages
 setup_audio_hw
+setup_network
 
 # -------------------------------------------------------------------- user
 say "Creating the wavedj service user"

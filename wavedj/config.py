@@ -57,6 +57,12 @@ class Config:
     storagectl: list[str] = field(
         default_factory=lambda: shlex.split(_env("WAVEDJ_STORAGECTL", "sudo -n /usr/local/lib/wavedj/storagectl"))
     )
+    # Command prefix for the privileged network helper, or "fake".
+    netctl: list[str] = field(
+        default_factory=lambda: shlex.split(_env("WAVEDJ_NETCTL", "sudo -n /usr/local/lib/wavedj/netctl"))
+    )
+    # Seconds to confirm a static IP before it reverts to DHCP.
+    net_confirm_seconds: float = field(default_factory=lambda: float(_env("WAVEDJ_NET_CONFIRM_SECONDS", "30")))
     # "pactl" to switch sound outputs through PipeWire, or "fake".
     audio: str = field(default_factory=lambda: _env("WAVEDJ_AUDIO", "pactl"))
     fstab_path: Path = field(default_factory=lambda: Path(_env("WAVEDJ_FSTAB", "/etc/fstab")))
