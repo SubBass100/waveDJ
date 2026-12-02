@@ -14,6 +14,9 @@ from pathlib import Path
 KINDS = ("music", "announcement")
 # Folder name on disk / Samba share name for each kind.
 KIND_DIRS = {"music": "music", "announcement": "announcements"}
+# Present at the top of every storage location. If it is missing, the drive or
+# share is offline and the library must not be pruned.
+MARKER = ".wavedj-media"
 
 
 def _env(name: str, default: str) -> str:
@@ -50,6 +53,11 @@ class Config:
     timectl: list[str] = field(
         default_factory=lambda: shlex.split(_env("WAVEDJ_TIMECTL", "sudo -n /usr/local/lib/wavedj/timectl"))
     )
+    # Command prefix for the privileged storage helper, or "fake".
+    storagectl: list[str] = field(
+        default_factory=lambda: shlex.split(_env("WAVEDJ_STORAGECTL", "sudo -n /usr/local/lib/wavedj/storagectl"))
+    )
+    fstab_path: Path = field(default_factory=lambda: Path(_env("WAVEDJ_FSTAB", "/etc/fstab")))
     # Full rescan interval. inotify does not see files changed directly on a
     # NAS (SMB) share, so a periodic scan catches those. 0 disables it.
     rescan_minutes: float = field(default_factory=lambda: float(_env("WAVEDJ_RESCAN_MINUTES", "10")))
@@ -63,8 +71,11 @@ class Config:
     def kind_root(self, kind: str) -> Path:
         return self.media_dir / KIND_DIRS[kind]
 
+    @property
+    def marker(self) -> Path:
+        return self.media_dir / MARKER
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        for kind in KINDS:
-            self.kind_root(kind).mkdir(parents=True, exist_ok=True)
+        self.media_dir.mkdir(parents=True, exist_ok=True)

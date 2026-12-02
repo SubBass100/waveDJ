@@ -22,7 +22,7 @@ What you need:
 - the thin client and its power supply
 - a keyboard, a monitor (DisplayPort or VGA) and a **wired** network cable (only for the install)
 - one USB stick (1 GB or more) for the installer
-- a second USB drive for your music. The internal storage is too small for a real library.
+- optional: a USB drive or a network share (NAS) for a bigger library. You can add it later from the web page.
 
 Steps:
 
@@ -44,8 +44,6 @@ From here on you can work over SSH from your PC (`ssh admin@wavedj.local`). The 
 
 ## 2. Install waveDJ
 
-Plug in the music USB drive, then:
-
 ```bash
 su -c "apt install -y sudo git && /usr/sbin/usermod -aG sudo $USER"
 ```
@@ -63,10 +61,7 @@ cd wavedj && sudo ./deploy/install.sh
 The installer:
 - installs mpv, ffmpeg, PipeWire, Samba, avahi and the time service
 - creates a locked-down `wavedj` service user
-- asks where the music lives:
-  - **USB drive** (the default): it mounts the drive by UUID. It formats the drive only if you type `ERASE`.
-  - **SMB/NAS share:** it stores the share's credentials in `/etc/wavedj/nas.cred`, readable only by root.
-  - **internal storage**
+- creates a small media folder on the internal storage. You can move the library to a USB drive or a network share later in **Settings → Storage**.
 - asks for your **time zone**, a **web admin password** and a **file-sharing password**. The file-sharing user is `wavedj`.
 - installs waveDJ to `/opt/wavedj` as a systemd service that starts at boot
 
@@ -90,7 +85,24 @@ cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
    - Click any row in a queue to play that track now.
 4. **Save current as set…** saves the current pair of playlists. Use **Load set** to switch to a saved set.
 5. **Schedule tab:** add rules such as *08:00 every day: Start with set "Daytime"*, *18:30 weekdays: Volume 60% over 30 s* and *22:00: Stop*. The *Coming up* list shows the next 7 days.
-6. **Settings:** set the crossfade length, time zone, NTP servers and admin password. This page also shows free disk space.
+6. **Settings:** set the crossfade length, time zone, NTP servers and admin password, and choose where the music is stored (see below).
+
+### Storage: internal, USB drive or network share
+
+waveDJ starts with a small media folder on the box's internal storage, which is fine for trying it out or a few hundred songs. For a bigger library, go to **Settings → Storage**:
+
+- **Use a USB drive…**
+  - Plug the drive in first, then pick it from the list.
+  - A drive that is already formatted exFAT, FAT32, NTFS or ext4 can be used as it is.
+  - Tick **Erase and format** to wipe a blank or messy drive. You must type `ERASE` to confirm.
+- **Use a network share (SMB)…**
+  - Enter the share as `//server/share`, plus the username and password.
+  - The login is stored on the box in `/etc/wavedj/nas.cred`, readable only by root.
+- **Use internal storage…** switches back.
+
+**Copy my current library** (on by default) copies your files to the new location, so your playlists keep working. Playback stops during the switch. A progress bar shows each step.
+
+**If the drive or share goes away**, for example a USB stick unplugged or a NAS turned off, the Player page shows **Storage offline**. Your playlists are kept. waveDJ checks every minute and picks the storage back up when it returns.
 
 **Listen in** (top right) plays the box's live output in your browser. It runs a few seconds behind the speakers. Previewing a file pauses Listen in until the preview ends.
 
@@ -101,6 +113,7 @@ cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
 | The page doesn't open | Run `systemctl status wavedj`, then `journalctl -u wavedj -f` |
 | The page shows playing but there's no sound | Run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
+| Storage shows offline | Check the USB drive is plugged in, or the NAS is on and reachable. waveDJ retries every minute. For details, run `sudo /usr/local/lib/wavedj/storagectl status`. |
 | Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `WAVEDJ_RESCAN_MINUTES` to change this. |
 | The schedule fires at the wrong time | Settings → Clock: check the time zone and that the clock shows **synced**. |
 | You forgot the web password | Run `sudo -u wavedj WAVEDJ_DATA=/var/lib/wavedj /opt/wavedj/venv/bin/wavedj set-password` |
@@ -128,10 +141,13 @@ Browser ──HTTP/WebSocket──> FastAPI (one Python process, asyncio)
 
 - **Crossfades:** the next track loads on the idle deck and the volumes cross on an equal-power curve. Each mpv deck is a separate process that restarts automatically if it crashes.
 - **Saved state:** the engine saves its state to SQLite on every change. It stores queue positions, the announcement counter and whether it was playing, so a reboot picks up where it left off.
-- **Clock changes:** the web app runs unprivileged. It changes the time zone and NTP servers only through `/usr/local/lib/wavedj/timectl`, a small helper that sudo is allowed to run and that strictly validates its arguments.
+- **Clock and storage changes:** the web app runs unprivileged. It changes system settings only through two small root helpers in `/usr/local/lib/wavedj/`, the only programs sudo lets it run. Both strictly validate their arguments.
+  - `timectl` sets the time zone and NTP servers.
+  - `storagectl` formats and mounts USB drives and SMB shares on `/srv/wavedj/media` and keeps `/etc/fstab` up to date.
+- **Offline protection:** every storage location holds a `.wavedj-media` marker file. When it is missing, the library is never pruned, so an unplugged drive can't wipe your playlists.
 - **Resources:** about 150 MB of RAM in total, and a few percent of the N2807's CPU while playing.
 
-Code map: `wavedj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, time helper).
+Code map: `wavedj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `storage.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, and the `timectl` / `storagectl` root helpers).
 
 ## 6. Development
 

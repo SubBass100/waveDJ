@@ -206,6 +206,9 @@ function onMessage(msg) {
     case 'sets':
       loadSets();
       break;
+    case 'storage':
+      onStorageMessage(msg.job);
+      break;
     case 'schedule':
       if (S.state) { S.state.next_event = msg.next_event; renderNextEvent(); }
       if (S.tab === 'schedule') loadSchedule();
@@ -299,7 +302,9 @@ function renderPlayer() {
   $('#btn-play').innerHTML = st.state === 'playing' ? ICONS.pause : ICONS.play;
 
   const err = $('#error-banner');
-  const errMsg = st.error || st.schedule_error;
+  const errMsg = st.storage_busy ? 'Storage is being switched — see Settings → Storage.'
+    : st.storage_offline ? 'Storage offline — the USB drive or network share is not available (Settings → Storage).'
+    : st.error || st.schedule_error;
   err.classList.toggle('hidden', !errMsg);
   err.textContent = errMsg || '';
 
@@ -1035,11 +1040,8 @@ async function loadSettings() {
   $('#set-tz').value = t.timezone;
   $('#set-ntp').value = t.ntp_servers.join(', ');
   renderTimeStatus(t);
-  $('#storage').replaceChildren(...s.storage.map((d) => {
-    const used = d.total ? 1 - d.free / d.total : 0;
-    return h('div', {}, h('div', { class: 'small' }, `${d.path}: ${gb(d.free)} free of ${gb(d.total)}`),
-      h('div', { class: 'meter' }, h('div', { style: `width:${(used * 100).toFixed(1)}%` })));
-  }), s.listen_error ? h('p', { class: 'error small' }, 'Listen-in: ' + s.listen_error) : '');
+  $('#storage').replaceChildren(s.listen_error ? h('p', { class: 'error small' }, 'Listen-in: ' + s.listen_error) : '');
+  loadStorage();
   $('#about').textContent = `waveDJ ${s.version} — Wireless Automated Voice & Entertainment DJ · media folder ${s.media_dir}`;
 }
 const gb = (b) => (b / 1e9).toFixed(b > 1e10 ? 0 : 1) + ' GB';
@@ -1047,6 +1049,99 @@ function renderTimeStatus(t) {
   const sync = t.synced ? `synced ✓${t.server ? ' via ' + t.server : ''}` : t.synced === false ? 'not synced yet (check network / NTP server)' : 'sync status unknown';
   $('#time-status').textContent = `Box time ${t.now.slice(0, 19).replace('T', ' ')} · ${sync}${t.fake ? ' (dev mode)' : ''}`;
 }
+
+// ----------------------------------------------------------------- storage
+const STORAGE_NAMES = { internal: 'Internal storage', usb: 'USB drive', smb: 'Network share', unknown: 'Unknown storage' };
+async function loadStorage() {
+  const st = await api('GET', '/api/storage');
+  S.storage = st;
+  renderStorage();
+}
+
+function renderStorage() {
+  const st = S.storage;
+  if (!st) return;
+  const what = STORAGE_NAMES[st.type] || st.type;
+  const src = st.type === 'usb' ? (st.detail || st.source) : st.type === 'smb' ? st.source : 'on this box';
+  $('#storage-status').replaceChildren(
+    h('strong', {}, what), ' ', h('span', { class: 'muted' }, src ? `(${src})` : ''), ' · ',
+    st.online ? h('span', { class: 'ok' }, 'online') : h('span', { class: 'bad' }, 'offline ⚠'));
+  const used = st.total ? 1 - st.free / st.total : 0;
+  $('#storage-meter > div').style.width = `${(used * 100).toFixed(1)}%`;
+  $('#storage-free').textContent = st.total ? `${gb(st.free)} free of ${gb(st.total)}` : '';
+  if (!st.online) {
+    $('#storage-free').textContent = st.type === 'smb'
+      ? 'The network share cannot be reached. waveDJ keeps trying every minute.'
+      : 'The drive is not connected. Plug it back in — waveDJ checks every minute.';
+  }
+  $('#st-internal').classList.toggle('hidden', st.type === 'internal');
+  renderStorageJob(st.job);
+}
+
+function renderStorageJob(job) {
+  const running = job && !job.done;
+  $('#storage-job').classList.toggle('hidden', !running);
+  $$('#storage-actions button').forEach((b) => { b.disabled = !!running; });
+  if (!running) return;
+  $('#storage-step').textContent = `Switching to ${job.target}: ${job.step}…`;
+  const bar = $('#storage-progress');
+  if (job.progress === null || job.progress === undefined) bar.removeAttribute('value');
+  else bar.value = job.progress;
+}
+
+function onStorageMessage(job) {
+  if (S.storage) S.storage.job = job;
+  renderStorageJob(job);
+  if (job.done && job.started !== S.lastStorageJobDone) {
+    S.lastStorageJobDone = job.started;
+    if (job.error) toast(`Storage change failed: ${job.error}`, true);
+    else toast(`Now using ${job.target}`);
+    invalidateTracks();
+    loadPlaylists();
+    if (S.tab === 'settings') loadStorage();
+    if (S.tab === 'library') loadLibrary();
+  }
+}
+
+const STOP_HINT = 'Playback stops while the storage is switched.';
+$('#st-usb').addEventListener('click', async () => {
+  const drives = await act(() => api('GET', '/api/storage/usb'));
+  if (!drives) return;
+  if (!drives.length) return toast('No USB drives found. Plug one in, then try again.', true);
+  const describe = (d) => `${d.path} — ${d.size} ${d.model}${d.type === 'disk' ? ' (whole drive)' : ''} · `
+    + (d.fstype ? `${d.fstype}${d.label ? ` “${d.label}”` : ''}` : 'no filesystem');
+  const best = drives.find((d) => d.type === 'part' && d.fstype) || drives.find((d) => d.fstype) || drives[0];
+  const v = await dialog('Use a USB drive', [
+    { name: 'device', label: 'Drive', type: 'select', options: drives.map((d) => [d.path, describe(d)]), value: best.path,
+      hint: 'Plug the drive in before opening this. ' + STOP_HINT },
+    { name: 'format', label: 'Erase and format it (ext4)', type: 'checkbox', value: !best.fstype,
+      hint: 'Deletes everything on the drive. Needed for a blank drive. An ext4 drive cannot be read by Windows.' },
+    { name: 'confirm', label: 'Type ERASE to confirm', required: true, show: (x) => x.format },
+    { name: 'copy', label: 'Copy my current library to it', type: 'checkbox', value: true },
+  ], 'Switch');
+  if (!v) return;
+  if (v.format && v.confirm.trim() !== 'ERASE') return toast('Type ERASE to confirm formatting', true);
+  act(() => api('POST', '/api/storage/usb', { device: v.device, format: v.format, copy: v.copy }));
+});
+$('#st-smb').addEventListener('click', async () => {
+  const v = await dialog('Use a network share (SMB)', [
+    { name: 'share', label: 'Share', placeholder: '//nas.local/music', required: true,
+      hint: 'Server name or IP address, then the share name.' },
+    { name: 'username', label: 'Username', required: true },
+    { name: 'password', label: 'Password', type: 'password' },
+    { name: 'copy', label: 'Copy my current library to it', type: 'checkbox', value: true, hint: STOP_HINT },
+  ], 'Connect');
+  if (!v) return;
+  act(() => api('POST', '/api/storage/smb', v));
+});
+$('#st-internal').addEventListener('click', async () => {
+  const v = await dialog('Use internal storage', [
+    { name: 'copy', label: 'Copy the library back to internal storage', type: 'checkbox', value: true,
+      hint: 'Only works if it fits — the internal storage is small. ' + STOP_HINT },
+  ], 'Switch');
+  if (!v) return;
+  act(() => api('POST', '/api/storage/internal', v));
+});
 
 $('#form-playback').addEventListener('submit', (e) => {
   e.preventDefault();

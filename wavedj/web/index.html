@@ -201,6 +201,18 @@
       </form>
       <div class="card">
         <h3>Storage</h3>
+        <p id="storage-status">Loading…</p>
+        <div class="meter" id="storage-meter"><div></div></div>
+        <p class="muted small" id="storage-free"></p>
+        <div id="storage-job" class="hidden">
+          <div class="small" id="storage-step"></div>
+          <progress id="storage-progress" max="100"></progress>
+        </div>
+        <div class="storage-actions" id="storage-actions">
+          <button class="btn" type="button" id="st-usb">Use a USB drive…</button>
+          <button class="btn" type="button" id="st-smb">Use a network share (SMB)…</button>
+          <button class="btn ghost" type="button" id="st-internal">Use internal storage…</button>
+        </div>
         <div id="storage"></div>
         <p class="muted small" id="about"></p>
       </div>

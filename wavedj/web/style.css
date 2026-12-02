@@ -183,6 +183,10 @@ tr.disabled td { opacity: .5; }
 .settings-grid form, .settings-grid .card { display: flex; flex-direction: column; gap: .6rem; }
 .settings-grid label { display: flex; flex-direction: column; gap: .3rem; }
 .settings-grid #form-playback label { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+#storage-job progress { width: 100%; accent-color: var(--accent); }
+#storage-status .ok { color: var(--accent); }
+#storage-status .bad { color: var(--danger); }
 .meter { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
 .meter div { height: 100%; background: var(--accent); }
 

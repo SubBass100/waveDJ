@@ -21,6 +21,7 @@ from .hub import Hub
 from .library import Library, LibraryError
 from .scheduler import ScheduleError, Scheduler
 from .store import Store, StoreError
+from .storage import StorageBusy, StorageError, StorageManager
 from .stream import StreamHub
 from .system_time import TimeBackend, TimeError
 
@@ -42,8 +43,11 @@ class Context:
         self.engine = Engine(self.db, self.library, self.store, self.hub, self._make_decks())
         self.scheduler = Scheduler(self.db, self.engine, self.hub, self.time)
         self.stream = StreamHub(cfg)
+        self.storage = StorageManager(cfg, self.library, self.engine, self.hub)
         self.engine.extra_state.append(
-            lambda: {"next_event": self.scheduler.next_event(), "schedule_error": self.scheduler.last_error}
+            lambda: {"next_event": self.scheduler.next_event(), "schedule_error": self.scheduler.last_error,
+                     "storage_offline": not self.library.storage_online(),
+                     "storage_busy": self.storage.busy}
         )
         self._tasks: list[asyncio.Task] = []
 
@@ -64,6 +68,7 @@ class Context:
         ]
 
     async def start(self) -> None:
+        self.library.ensure_marker()
         await self.library.scan(notify=False)
 
         async def on_library_change(kinds: set[str]) -> None:
@@ -74,16 +79,25 @@ class Context:
         await self.engine.start()
         self.scheduler.start()
         self._tasks.append(asyncio.create_task(self.library.watch(), name="library-watch"))
-        if self.cfg.rescan_minutes > 0:
-            self._tasks.append(asyncio.create_task(self._periodic_rescan(), name="library-rescan"))
+        self._tasks.append(asyncio.create_task(self._periodic(), name="library-periodic"))
 
-    async def _periodic_rescan(self) -> None:
+    async def _periodic(self) -> None:
+        """Every minute: bring back an offline drive/share. Every N minutes: full rescan
+        (inotify does not see files changed directly on a NAS)."""
+        last_scan = asyncio.get_running_loop().time()
         while True:
-            await asyncio.sleep(self.cfg.rescan_minutes * 60)
+            await asyncio.sleep(60)
             try:
-                await self.library.scan()
+                if await self.storage.remount_if_offline():
+                    last_scan = asyncio.get_running_loop().time()
+                    continue
+                due = self.cfg.rescan_minutes > 0 and (
+                    asyncio.get_running_loop().time() - last_scan >= self.cfg.rescan_minutes * 60)
+                if due and not self.storage.busy:
+                    last_scan = asyncio.get_running_loop().time()
+                    await self.library.scan()
             except Exception:
-                log.exception("periodic rescan failed")
+                log.exception("periodic storage check failed")
 
     async def close(self) -> None:
         for t in self._tasks:
@@ -116,16 +130,19 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     )
 
     for exc_type, status in ((EngineError, 409), (LibraryError, 400), (StoreError, 400),
-                             (ScheduleError, 400), (TimeError, 400)):
+                             (ScheduleError, 400), (TimeError, 400), (StorageError, 400),
+                             (StorageBusy, 409)):
         def make_handler(code: int):
             async def handler(request: Request, exc: Exception):
                 return JSONResponse({"detail": str(exc)}, status_code=code)
             return handler
         app.add_exception_handler(exc_type, make_handler(status))
 
-    from .api import auth_routes, library_routes, player_routes, playlist_routes, schedule_routes, settings_routes
+    from .api import (auth_routes, library_routes, player_routes, playlist_routes, schedule_routes,
+                      settings_routes, storage_routes)
 
-    for mod in (auth_routes, player_routes, library_routes, playlist_routes, schedule_routes, settings_routes):
+    for mod in (auth_routes, player_routes, library_routes, playlist_routes, schedule_routes, settings_routes,
+                storage_routes):
         app.include_router(mod.router)
 
     @app.get("/", include_in_schema=False)

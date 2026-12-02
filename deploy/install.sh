@@ -11,7 +11,7 @@ APP_DIR=/opt/wavedj
 DATA_DIR=/var/lib/wavedj
 MEDIA_DIR=/srv/wavedj/media
 CONF_DIR=/etc/wavedj
-HELPER=/usr/local/lib/wavedj/timectl
+HELPER_DIR=/usr/local/lib/wavedj
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UPDATE_ONLY=0
 [[ "${1:-}" == "--update" ]] && UPDATE_ONLY=1
@@ -42,7 +42,13 @@ install_app() {
   [[ -x "$APP_DIR/venv/bin/python" ]] || python3 -m venv "$APP_DIR/venv"
   "$APP_DIR/venv/bin/pip" install --quiet --upgrade pip
   "$APP_DIR/venv/bin/pip" install --quiet "$APP_DIR"
-  install -D -m 0755 "$SRC_DIR/deploy/timectl" "$HELPER"
+  # Root helpers for Settings > Clock and Settings > Storage; sudo allows nothing else.
+  install -D -m 0755 "$SRC_DIR/deploy/timectl" "$HELPER_DIR/timectl"
+  install -D -m 0755 "$SRC_DIR/deploy/storagectl" "$HELPER_DIR/storagectl"
+  echo "wavedj ALL=(root) NOPASSWD: $HELPER_DIR/timectl, $HELPER_DIR/storagectl" > /etc/sudoers.d/wavedj.new
+  chmod 440 /etc/sudoers.d/wavedj.new
+  visudo -cf /etc/sudoers.d/wavedj.new >/dev/null || die "sudoers check failed"
+  mv /etc/sudoers.d/wavedj.new /etc/sudoers.d/wavedj
   local uid; uid="$(id -u wavedj)"
   sed "s/@UID@/$uid/g" "$SRC_DIR/deploy/wavedj.service" > /etc/systemd/system/wavedj.service
   systemctl daemon-reload
@@ -78,83 +84,22 @@ chmod 750 "$DATA_DIR"
 loginctl enable-linger wavedj
 
 # ------------------------------------------------------------------ storage
-say "Music storage"
-echo "Where should the music and announcements live?"
-echo "  1) A USB drive plugged into this box (recommended)"
-echo "  2) A network share (SMB/NAS)"
-echo "  3) The internal storage (only for small libraries)"
-echo "  4) Leave $MEDIA_DIR as it is (already set up)"
-choice="$(ask "Choose" 1)"
-fstab_add() { # $1 = mount point, $2 = full fstab line
-  sed -i "\# $1 #d" /etc/fstab
-  echo "$2" >> /etc/fstab
-  systemctl daemon-reload
-}
-case "$choice" in
-  1)
-    echo
-    echo "USB disks found:"
-    lsblk -dpno NAME,SIZE,MODEL,TRAN | awk '$NF=="usb"' || true
-    echo
-    lsblk -pno NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT $(lsblk -dpno NAME,TRAN | awk '$2=="usb"{print $1}') 2>/dev/null || true
-    dev="$(ask "Partition to use (e.g. /dev/sdb1), or a whole disk to format (e.g. /dev/sdb)")"
-    [[ -b "$dev" ]] || die "$dev is not a block device"
-    root_src="$(findmnt -no SOURCE /)"
-    [[ "$root_src" == "$dev"* ]] && die "$dev holds the operating system"
-    fstype="$(lsblk -no FSTYPE "$dev" | head -1)"
-    if [[ "$(lsblk -no TYPE "$dev" | head -1)" == "disk" || -z "$fstype" ]]; then
-      warn "This will ERASE everything on $dev ($(lsblk -dno SIZE,MODEL "$dev" | xargs))."
-      [[ "$(ask "Type ERASE to format it as ext4")" == "ERASE" ]] || die "cancelled"
-      umount "$dev"* 2>/dev/null || true
-      if [[ "$(lsblk -no TYPE "$dev" | head -1)" == "disk" ]]; then
-        wipefs -a "$dev"
-        echo 'type=83' | sfdisk -q "$dev"
-        udevadm settle; sleep 1
-        part="$(lsblk -lpno NAME,TYPE "$dev" | awk '$2=="part"{print $1; exit}')"
-      else
-        part="$dev"
-      fi
-      mkfs.ext4 -F -q -L wavedj-media "$part"
-      dev="$part"; fstype=ext4
-    fi
-    uuid="$(blkid -s UUID -o value "$dev")"
-    [[ -n "$uuid" ]] || die "could not read the UUID of $dev"
-    case "$fstype" in
-      ext4|ext3|ext2|btrfs|xfs) opts="defaults,nofail,noatime,x-systemd.device-timeout=15" ;;
-      exfat|vfat|ntfs|ntfs3)
-        uid="$(id -u wavedj)"; gid="$(id -g wavedj)"
-        opts="defaults,nofail,noatime,uid=$uid,gid=$gid,umask=002,x-systemd.device-timeout=15" ;;
-      *) die "unsupported filesystem '$fstype' on $dev" ;;
-    esac
-    umount "$dev" 2>/dev/null || true
-    fstab_add "$MEDIA_DIR" "UUID=$uuid $MEDIA_DIR $fstype $opts 0 2"
-    mount "$MEDIA_DIR"
-    ;;
-  2)
-    share="$(ask "Share path, e.g. //nas.local/music")"
-    [[ "$share" =~ ^//[^/]+/.+ ]] || die "the share must look like //server/share"
-    nuser="$(ask "NAS username")"
-    npass="$(ask_secret "NAS password")"
-    printf 'username=%s\npassword=%s\n' "$nuser" "$npass" > "$CONF_DIR/nas.cred"
-    chmod 600 "$CONF_DIR/nas.cred"
-    uid="$(id -u wavedj)"; gid="$(id -g wavedj)"
-    opts="credentials=$CONF_DIR/nas.cred,uid=$uid,gid=$gid,file_mode=0664,dir_mode=0775,iocharset=utf8,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
-    fstab_add "$MEDIA_DIR" "${share// /\\040} $MEDIA_DIR cifs $opts 0 0"
-    mount "$MEDIA_DIR" || warn "could not mount the share now; check the details in /etc/fstab"
-    ;;
-  3|4) ;;
-  *) die "unknown choice" ;;
-esac
+# Media starts in a small folder on the internal storage. A USB drive or a
+# network share can be set up later in the web page (Settings > Storage).
+say "Media folder"
 mkdir -p "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp"
-chown wavedj:wavedj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" 2>/dev/null || true
+if [[ ! -e "$MEDIA_DIR/.wavedj-media" ]] && { mountpoint -q "$MEDIA_DIR" || ! grep -qE "^[^#]\S*\s+$MEDIA_DIR\s" /etc/fstab; }; then
+  echo "waveDJ media storage - do not delete" > "$MEDIA_DIR/.wavedj-media"
+fi
+chown wavedj:wavedj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" "$MEDIA_DIR/.wavedj-media" 2>/dev/null || true
+if mountpoint -q "$MEDIA_DIR"; then
+  echo "Media is on $(findmnt -no SOURCE "$MEDIA_DIR"). Change it any time under Settings > Storage."
+else
+  echo "Media is in $MEDIA_DIR on the internal storage. Add a USB drive or network share under Settings > Storage."
+fi
 
 # ---------------------------------------------------------------- the app
 install_app
-
-# Root helper for the clock settings page; nothing else is allowed.
-echo "wavedj ALL=(root) NOPASSWD: $HELPER" > /etc/sudoers.d/wavedj
-chmod 440 /etc/sudoers.d/wavedj
-visudo -cf /etc/sudoers.d/wavedj >/dev/null || die "sudoers check failed"
 
 # ------------------------------------------------------------------- audio
 say "Audio"

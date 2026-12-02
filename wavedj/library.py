@@ -74,6 +74,40 @@ class Library:
         self.db = db
         self._on_change: list[Callable[[set[str]], Awaitable[None]]] = []
         self._scan_lock = asyncio.Lock()
+        self._watch_restart = asyncio.Event()
+
+    # --- storage health --------------------------------------------------------
+    def storage_online(self) -> bool:
+        """True when the media storage is present (its marker file exists)."""
+        return self.cfg.marker.exists()
+
+    def _external_configured(self) -> bool:
+        try:
+            for line in self.cfg.fstab_path.read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and not line.lstrip().startswith("#") and parts[1] == str(self.cfg.media_dir):
+                    return True
+        except OSError:
+            pass
+        return False
+
+    def ensure_marker(self) -> None:
+        """On startup: mark the media folder as valid storage unless a configured
+        USB drive / share is simply not mounted (offline)."""
+        media = self.cfg.media_dir
+        if not self.storage_online():
+            if os.path.ismount(media) or not self._external_configured():
+                try:
+                    self.cfg.marker.write_text("waveDJ media storage - do not delete\n")
+                except OSError as e:
+                    log.warning("could not write storage marker: %s", e)
+        if self.storage_online():
+            for kind in KINDS:
+                self.root(kind).mkdir(parents=True, exist_ok=True)
+
+    def _require_online(self) -> None:
+        if not self.storage_online():
+            raise LibraryError("Storage is offline - check the USB drive or network share (Settings > Storage)")
 
     # --- paths -------------------------------------------------------------
     def root(self, kind: str) -> Path:
@@ -108,7 +142,9 @@ class Library:
     def scan_kind_sync(self, kind: str) -> bool:
         """Sync DB with disk for one kind. Returns True if anything changed."""
         root = self.root(kind)
-        root.mkdir(parents=True, exist_ok=True)
+        if not self.storage_online() or not root.is_dir():
+            # Drive or share offline: never prune, or playlists would lose their tracks.
+            return False
         existing = {
             r["relpath"]: r
             for r in self.db.all("SELECT id, relpath, mtime, size FROM tracks WHERE kind=?", (kind,))
@@ -164,16 +200,26 @@ class Library:
             await self._notify(changed)
         return changed
 
+    def restart_watch(self) -> None:
+        """Re-attach the file watcher, e.g. after a drive was mounted over the media folder."""
+        self._watch_restart.set()
+
     async def watch(self) -> None:
         """Rescan when files change (uploads via web or Samba)."""
         from watchfiles import awatch
 
         roots = {kind: self.root(kind) for kind in KINDS}
-        for r in roots.values():
-            r.mkdir(parents=True, exist_ok=True)
         while True:
+            self._watch_restart.clear()
+            if not self.storage_online() or not all(r.is_dir() for r in roots.values()):
+                try:
+                    await asyncio.wait_for(self._watch_restart.wait(), timeout=10)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             try:
-                async for changes in awatch(*[str(r) for r in roots.values()], debounce=1500, step=200):
+                async for changes in awatch(*[str(r) for r in roots.values()], debounce=1500, step=200,
+                                            stop_event=self._watch_restart):
                     kinds = set()
                     for _, path in changes:
                         for kind, r in roots.items():
@@ -235,6 +281,7 @@ class Library:
 
     # --- mutations -------------------------------------------------------------
     def create_folder(self, kind: str, folder: str) -> str:
+        self._require_online()
         folder = clean_folder(folder)
         if not folder:
             raise LibraryError("folder name required")
@@ -265,6 +312,7 @@ class Library:
         await self.scan({t["kind"]})
 
     def unique_dest(self, kind: str, folder: str, filename: str) -> Path:
+        self._require_online()
         folder = clean_folder(folder)
         name = sanitize_name(filename)
         stem, ext = os.path.splitext(name)

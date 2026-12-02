@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""waveDJ storage helper. Runs as root via sudo (Settings > Storage).
+
+Usage:
+  storagectl status                         JSON: current storage
+  storagectl list-usb                       JSON: USB drives and partitions
+  storagectl use-usb DEVICE [--format] [--copy]
+  storagectl use-smb //server/share [--copy]   (username and password on stdin, one per line)
+  storagectl use-internal [--copy]
+  storagectl remount                        mount the configured drive/share if it is not mounted
+
+The media folder is always /srv/wavedj/media. A USB drive or SMB share is
+mounted on top of it, and "internal" means nothing is mounted there.
+Progress goes to stdout as "STEP text" and "PROGRESS n" lines; errors go to
+stderr with exit code 1 (bad input exits with 2). No shell is ever used.
+"""
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+MEDIA = "/srv/wavedj/media"
+STAGING = "/run/wavedj-staging"
+ROOTVIEW = "/run/wavedj-rootview"
+MARKER = ".wavedj-media"
+CRED = "/etc/wavedj/nas.cred"
+FSTAB = "/etc/fstab"
+TAG = "# wavedj-media"
+USER = "wavedj"
+SUBDIRS = ("music", "announcements", ".tmp")
+DEV_RE = re.compile(r"^/dev/[A-Za-z0-9]+$")
+SHARE_RE = re.compile(r"^//[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,252})(?:/[^/\x00-\x1f\"*:<>?\\|,#]+)+$")
+NATIVE_FS = {"ext4", "ext3", "ext2", "btrfs", "xfs"}
+FOREIGN_FS = {"exfat", "vfat", "ntfs", "ntfs3"}
+
+
+class Fail(Exception):
+    pass
+
+
+def die(msg, code=2):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def say(kind, value):
+    print(f"{kind} {value}", flush=True)
+
+
+def run(*cmd, input=None, check=True):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, input=input)
+    except FileNotFoundError:
+        if check:
+            raise Fail(f"{cmd[0]} is not installed")
+        return ""
+    if check and r.returncode != 0:
+        raise Fail((r.stderr or r.stdout).strip() or f"{cmd[0]} failed")
+    return r.stdout
+
+
+# ------------------------------------------------------------------ queries
+def root_disk():
+    src = run("findmnt", "-no", "SOURCE", "/").strip()
+    parent = run("lsblk", "-no", "PKNAME", src, check=False).strip().splitlines()
+    return "/dev/" + parent[0] if parent and parent[0] else src
+
+
+def list_usb():
+    data = json.loads(run("lsblk", "-J", "-p", "-o", "NAME,SIZE,MODEL,LABEL,FSTYPE,TRAN,TYPE,MOUNTPOINT"))
+    rootd = root_disk()
+    out = []
+    for disk in data.get("blockdevices", []):
+        if disk.get("tran") != "usb" or disk.get("type") != "disk" or disk["name"] == rootd:
+            continue
+        model = (disk.get("model") or "").strip()
+        entries = [disk] + list(disk.get("children") or [])
+        for e in entries:
+            out.append({
+                "path": e["name"], "type": e.get("type"), "size": e.get("size"), "model": model,
+                "label": e.get("label") or "", "fstype": e.get("fstype") or "",
+                "mountpoint": e.get("mountpoint") or "", "disk": disk["name"],
+                "has_partitions": bool(disk.get("children")),
+            })
+    return out
+
+
+def fstab_lines():
+    with open(FSTAB) as f:
+        return f.read().splitlines()
+
+
+def our_fstab_entry():
+    for line in fstab_lines():
+        parts = line.split()
+        if len(parts) >= 3 and not line.lstrip().startswith("#") and parts[1] == MEDIA:
+            return parts
+    return None
+
+
+def status():
+    entry = our_fstab_entry()
+    mounted = os.path.ismount(MEDIA)
+    src = fstype = ""
+    if mounted:
+        src, fstype = run("findmnt", "-no", "SOURCE,FSTYPE", MEDIA).split()[:2]
+    if entry is None:
+        kind, source = "internal", ""
+    elif entry[2] == "cifs":
+        kind, source = "smb", entry[0].replace("\\040", " ")
+    else:
+        kind, source = "usb", entry[0]
+    detail = ""
+    if kind == "usb" and mounted:
+        model = run("lsblk", "-no", "MODEL", src, check=False).strip()
+        label = run("lsblk", "-no", "LABEL", src, check=False).strip()
+        size = run("lsblk", "-no", "SIZE", src, check=False).strip()
+        detail = " ".join(x for x in (model, size, label and f"“{label}”") if x)
+    online = os.path.exists(os.path.join(MEDIA, MARKER)) and (kind == "internal" or mounted)
+    return {"type": kind, "source": source, "mounted": mounted, "device": src, "fstype": fstype,
+            "detail": detail, "online": online}
+
+
+# ------------------------------------------------------------------ helpers
+def ids():
+    pw = pwd.getpwnam(USER)
+    return pw.pw_uid, pw.pw_gid
+
+
+def mount_opts(fstype, persistent):
+    uid, gid = ids()
+    base = ["noatime"]
+    if fstype in FOREIGN_FS:
+        base += [f"uid={uid}", f"gid={gid}", "umask=002"]
+    if persistent:
+        base = ["defaults", "nofail", "x-systemd.device-timeout=15"] + base
+    return ",".join(base)
+
+
+def ensure_layout(root, native):
+    for d in SUBDIRS:
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    with open(os.path.join(root, MARKER), "w") as f:
+        f.write("waveDJ media storage - do not delete\n")
+    if native:
+        uid, gid = ids()
+        say("STEP", "Setting permissions")
+        run("chown", "-R", f"{uid}:{gid}", root)
+        run("chmod", "775", root, *[os.path.join(root, d) for d in SUBDIRS])
+
+
+def copy_tree(src, dst):
+    """rsync src/ -> dst/ reporting PROGRESS percentages."""
+    say("STEP", "Copying your library")
+    proc = subprocess.Popen(
+        ["rsync", "-rt", "--info=progress2", "--no-inc-recursive", "--exclude=/.tmp", f"--exclude=/{MARKER}",
+         src.rstrip("/") + "/", dst.rstrip("/") + "/"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+    )
+    last, buf = -1, ""
+    while True:
+        ch = proc.stdout.read(1)
+        if not ch:
+            break
+        if ch in "\r\n":
+            m = re.search(r"(\d+)%", buf)
+            if m and int(m.group(1)) != last:
+                last = int(m.group(1))
+                say("PROGRESS", last)
+            buf = ""
+        else:
+            buf += ch
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        raise Fail("copy failed: " + err.strip()[-400:])
+    say("PROGRESS", 100)
+
+
+def media_bytes(path):
+    out = run("du", "-sb", "--exclude=.tmp", path, check=False).split()
+    return int(out[0]) if out else 0
+
+
+def unmount(path):
+    if not os.path.ismount(path):
+        return
+    r = subprocess.run(["umount", path], capture_output=True, text=True)
+    if r.returncode != 0:
+        run("umount", "-l", path)
+
+
+def write_fstab(new_line):
+    """Replace our fstab entry (tagged or an old untagged one) with new_line (or remove it)."""
+    keep = []
+    for line in fstab_lines():
+        parts = line.split()
+        if line.strip() == TAG:
+            continue
+        if len(parts) >= 2 and not line.lstrip().startswith("#") and parts[1] == MEDIA:
+            continue
+        keep.append(line)
+    if new_line:
+        keep += [TAG, new_line]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(FSTAB))
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(keep) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, FSTAB)
+    run("systemctl", "daemon-reload", check=False)
+
+
+def switch_to(new_line):
+    """Swap the mount on MEDIA, rolling back if the new one will not mount."""
+    say("STEP", "Switching storage")
+    old = open(FSTAB).read()
+    unmount(MEDIA)
+    write_fstab(new_line)
+    if new_line:
+        r = subprocess.run(["mount", MEDIA], capture_output=True, text=True)
+        if r.returncode != 0:
+            with open(FSTAB, "w") as f:
+                f.write(old)
+            run("systemctl", "daemon-reload", check=False)
+            subprocess.run(["mount", MEDIA], capture_output=True)
+            raise Fail("could not mount the new storage: " + (r.stderr or "").strip())
+
+
+def staging():
+    unmount(STAGING)
+    os.makedirs(STAGING, exist_ok=True)
+    return STAGING
+
+
+def disk_of(dev):
+    parent = run("lsblk", "-no", "PKNAME", dev, check=False).strip().splitlines()
+    return "/dev/" + parent[0] if parent and parent[0] else dev
+
+
+# ------------------------------------------------------------------ actions
+def use_usb(dev, fmt, copy):
+    if not DEV_RE.match(dev):
+        die("invalid device name")
+    drives = {d["path"]: d for d in list_usb()}
+    if dev not in drives:
+        die("not a USB drive (or it is the system disk)")
+    info = drives[dev]
+    cur = status()
+    if cur["type"] == "usb" and cur["mounted"] and disk_of(cur["device"]) == info["disk"] and fmt:
+        die("that drive is the current storage; switch to internal storage before formatting it")
+    if cur["mounted"] and cur["device"] == dev:
+        die("that drive is already the current storage")
+
+    if fmt:
+        say("STEP", "Formatting the drive")
+        for d in drives.values():
+            if d["disk"] == info["disk"] and d["mountpoint"]:
+                unmount(d["mountpoint"])
+        if info["type"] == "disk":
+            run("wipefs", "-a", dev)
+            run("sfdisk", "-q", dev, input="type=83\n")
+            run("udevadm", "settle", check=False)
+            time.sleep(1)
+            parts = [l.split()[0] for l in run("lsblk", "-lpno", "NAME,TYPE", dev).splitlines() if l.split()[1:] == ["part"]]
+            if not parts:
+                raise Fail("partitioning failed")
+            dev = parts[0]
+        run("mkfs.ext4", "-F", "-q", "-L", "wavedj-media", dev)
+        run("udevadm", "settle", check=False)
+    elif info["mountpoint"] and info["mountpoint"] != MEDIA:
+        unmount(info["mountpoint"])
+
+    fstype = run("blkid", "-s", "TYPE", "-o", "value", dev, check=False).strip()
+    uuid = run("blkid", "-s", "UUID", "-o", "value", dev, check=False).strip()
+    if not fstype:
+        raise Fail("this drive has no filesystem - tick 'Erase and format' to prepare it")
+    if fstype == "ntfs":
+        fstype = "ntfs3"
+    if fstype not in NATIVE_FS | FOREIGN_FS:
+        raise Fail(f"unsupported filesystem: {fstype}")
+    if not uuid:
+        raise Fail("could not read the drive's UUID")
+
+    say("STEP", "Preparing the drive")
+    st = staging()
+    run("mount", "-t", fstype, "-o", mount_opts(fstype, False), dev, st)
+    try:
+        if copy:
+            copy_tree(MEDIA, st)
+        ensure_layout(st, fstype in NATIVE_FS)
+    finally:
+        unmount(st)
+    switch_to(f"UUID={uuid} {MEDIA} {fstype} {mount_opts(fstype, True)} 0 2")
+    say("PROGRESS", 100)
+
+
+def use_smb(share, copy):
+    if not SHARE_RE.match(share):
+        die("share must look like //server/share")
+    lines = sys.stdin.read().split("\n")
+    user = lines[0].strip() if lines else ""
+    password = lines[1] if len(lines) > 1 else ""
+    if not user or any(c in user for c in "\r\n="):
+        die("invalid username")
+    if "\r" in password:
+        die("invalid password")
+    uid, gid = ids()
+    opts = f"uid={uid},gid={gid},file_mode=0664,dir_mode=0775,iocharset=utf8,noserverino"
+    os.makedirs(os.path.dirname(CRED), exist_ok=True)
+    fd, tmpcred = tempfile.mkstemp(dir=os.path.dirname(CRED), prefix=".nas.cred.")
+    with os.fdopen(fd, "w") as f:
+        f.write(f"username={user}\npassword={password}\n")
+    os.chmod(tmpcred, 0o600)
+    try:
+        say("STEP", "Connecting to the share")
+        st = staging()
+        try:
+            run("mount", "-t", "cifs", share, st, "-o", f"credentials={tmpcred},{opts}")
+        except Fail as e:
+            raise Fail(f"could not connect to {share}: {e}") from None
+        try:
+            if copy:
+                copy_tree(MEDIA, st)
+            ensure_layout(st, False)
+        finally:
+            unmount(st)
+        os.replace(tmpcred, CRED)
+    finally:
+        if os.path.exists(tmpcred):
+            os.unlink(tmpcred)
+    src = share.replace(" ", "\\040")
+    switch_to(f"{src} {MEDIA} cifs credentials={CRED},{opts},_netdev,nofail,x-systemd.mount-timeout=30 0 0")
+    say("PROGRESS", 100)
+
+
+def use_internal(copy):
+    cur = status()
+    if cur["type"] == "internal":
+        die("internal storage is already in use")
+    # The internal folder is hidden underneath the mount; reach it through a bind mount of /.
+    unmount(ROOTVIEW)
+    os.makedirs(ROOTVIEW, exist_ok=True)
+    run("mount", "--bind", "/", ROOTVIEW)
+    try:
+        internal = ROOTVIEW + MEDIA
+        os.makedirs(internal, exist_ok=True)
+        if copy and cur["mounted"]:
+            need = media_bytes(MEDIA)
+            st = os.statvfs(internal)
+            free = st.f_bavail * st.f_frsize
+            if need > free - 200 * 1024 * 1024:
+                raise Fail(f"not enough internal space: library is {need / 1e9:.1f} GB, "
+                           f"{free / 1e9:.1f} GB free")
+            copy_tree(MEDIA, internal)
+        ensure_layout(internal, True)
+    finally:
+        unmount(ROOTVIEW)
+    switch_to(None)
+    say("PROGRESS", 100)
+
+
+def remount():
+    if our_fstab_entry() and not os.path.ismount(MEDIA):
+        subprocess.run(["mount", MEDIA], capture_output=True)
+    print(json.dumps(status()))
+
+
+def main(argv):
+    if not argv:
+        die(__doc__)
+    cmd, args = argv[0], argv[1:]
+    flags = {a for a in args if a.startswith("--")}
+    pos = [a for a in args if not a.startswith("--")]
+    allowed = {"use-usb": {"--format", "--copy"}, "use-smb": {"--copy"}, "use-internal": {"--copy"}}
+    if flags - allowed.get(cmd, set()):
+        die("unknown option")
+    try:
+        if cmd == "status" and not args:
+            print(json.dumps(status()))
+        elif cmd == "list-usb" and not args:
+            print(json.dumps(list_usb()))
+        elif cmd == "use-usb" and len(pos) == 1:
+            use_usb(pos[0], "--format" in flags, "--copy" in flags)
+        elif cmd == "use-smb" and len(pos) == 1:
+            use_smb(pos[0], "--copy" in flags)
+        elif cmd == "use-internal" and not pos:
+            use_internal("--copy" in flags)
+        elif cmd == "remount" and not args:
+            remount()
+        else:
+            die(__doc__)
+    except Fail as e:
+        die(str(e), 1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
