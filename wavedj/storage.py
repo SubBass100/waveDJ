@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("wavedj.storage")
 
+FORMATS = ("exfat", "fat32", "ntfs", "ext4")
 DEV_RE = re.compile(r"^/dev/[A-Za-z0-9]+$")
 SHARE_RE = re.compile(r"^//[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,252})(?:/[^/\x00-\x1f\"*:<>?\\|,#]+)+$")
 
@@ -81,10 +82,18 @@ class StorageManager:
     async def list_usb(self) -> list[dict]:
         if self.fake:
             return [
-                {"path": "/dev/sdb", "type": "disk", "size": "58.6G", "model": "SanDisk Ultra", "label": "",
-                 "fstype": "", "mountpoint": "", "disk": "/dev/sdb", "has_partitions": True},
-                {"path": "/dev/sdb1", "type": "part", "size": "58.6G", "model": "SanDisk Ultra", "label": "MUSIC",
-                 "fstype": "exfat", "mountpoint": "", "disk": "/dev/sdb", "has_partitions": True},
+                {"path": "/dev/sdb", "type": "disk", "bytes": 62914560000, "size": "62.9 GB",
+                 "model": "SanDisk Ultra", "label": "", "fstype": "", "mountpoint": "", "disk": "/dev/sdb",
+                 "partitions": [{"path": "/dev/sdb1", "bytes": 62913511424, "size": "62.9 GB", "fstype": "exfat",
+                                 "label": "MUSIC", "mountpoint": ""}],
+                 "use_partition": "/dev/sdb1"},
+                {"path": "/dev/sdc", "type": "disk", "bytes": 8053063680, "size": "8.1 GB",
+                 "model": "Cruzer Blade", "label": "", "fstype": "", "mountpoint": "", "disk": "/dev/sdc",
+                 "partitions": [{"path": "/dev/sdc1", "bytes": 1046478848, "size": "1.0 GB", "fstype": "iso9660",
+                                 "label": "Debian 13 amd64", "mountpoint": ""},
+                                {"path": "/dev/sdc2", "bytes": 4194304, "size": "4.2 MB", "fstype": "vfat",
+                                 "label": "", "mountpoint": ""}],
+                 "use_partition": "/dev/sdc2"},
             ]
         return json.loads(await self._helper("list-usb"))
 
@@ -107,10 +116,14 @@ class StorageManager:
     def busy(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def use_usb(self, device: str, format_: bool, copy: bool) -> None:
+    def use_usb(self, device: str, filesystem: str | None, copy: bool) -> None:
+        """filesystem None = use the drive as it is; otherwise erase the WHOLE drive and format it."""
         if not DEV_RE.match(device or ""):
             raise StorageError("choose a USB drive")
-        args = ["use-usb", device] + (["--format"] if format_ else []) + (["--copy"] if copy else [])
+        if filesystem is not None and filesystem not in FORMATS:
+            raise StorageError("format must be one of: " + ", ".join(FORMATS))
+        args = (["use-usb", device] + ([f"--format={filesystem}"] if filesystem else [])
+                + (["--copy"] if copy else []))
         label = f"USB drive {device}"
         self._start(args, None, {"type": "usb", "source": device, "detail": "SanDisk Ultra 58.6G"}, label)
 

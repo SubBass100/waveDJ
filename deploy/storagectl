@@ -4,7 +4,8 @@
 Usage:
   storagectl status                         JSON: current storage
   storagectl list-usb                       JSON: USB drives and partitions
-  storagectl use-usb DEVICE [--format] [--copy]
+  storagectl use-usb DEVICE [--format[=exfat|fat32|ntfs|ext4]] [--copy]
+                                            --format erases the WHOLE drive (default exfat)
   storagectl use-smb //server/share [--copy]   (username and password on stdin, one per line)
   storagectl use-internal [--copy]
   storagectl remount                        mount the configured drive/share if it is not mounted
@@ -36,6 +37,17 @@ DEV_RE = re.compile(r"^/dev/[A-Za-z0-9]+$")
 SHARE_RE = re.compile(r"^//[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,252})(?:/[^/\x00-\x1f\"*:<>?\\|,#]+)+$")
 NATIVE_FS = {"ext4", "ext3", "ext2", "btrfs", "xfs"}
 FOREIGN_FS = {"exfat", "vfat", "ntfs", "ntfs3"}
+SUPPORTED_FS = NATIVE_FS | FOREIGN_FS
+# Formats offered when erasing a drive: (mkfs command, GPT partition type).
+MS_DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"     # Microsoft basic data: Windows mounts it
+LINUX_DATA = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"  # Linux filesystem
+FORMATS = {
+    "exfat": (["mkfs.exfat", "-L", "WAVEDJ"], MS_DATA),
+    "fat32": (["mkfs.vfat", "-F", "32", "-n", "WAVEDJ"], MS_DATA),
+    "ntfs": (["mkfs.ntfs", "-Q", "-F", "-L", "wavedj-media"], MS_DATA),
+    "ext4": (["mkfs.ext4", "-F", "-q", "-m", "0", "-L", "wavedj-media"], LINUX_DATA),
+}
+DEFAULT_FORMAT = "exfat"
 
 
 class Fail(Exception):
@@ -70,23 +82,53 @@ def root_disk():
     return "/dev/" + parent[0] if parent and parent[0] else src
 
 
-def list_usb():
-    data = json.loads(run("lsblk", "-J", "-p", "-o", "NAME,SIZE,MODEL,LABEL,FSTYPE,TRAN,TYPE,MOUNTPOINT"))
-    rootd = root_disk()
+def human(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+def drives_from_lsblk(data, rootd):
+    """One entry per USB drive, with its partitions and the partition that
+    would be used without formatting (the largest with a usable filesystem)."""
     out = []
     for disk in data.get("blockdevices", []):
         if disk.get("tran") != "usb" or disk.get("type") != "disk" or disk["name"] == rootd:
             continue
-        model = (disk.get("model") or "").strip()
-        entries = [disk] + list(disk.get("children") or [])
-        for e in entries:
-            out.append({
-                "path": e["name"], "type": e.get("type"), "size": e.get("size"), "model": model,
-                "label": e.get("label") or "", "fstype": e.get("fstype") or "",
-                "mountpoint": e.get("mountpoint") or "", "disk": disk["name"],
-                "has_partitions": bool(disk.get("children")),
+        parts = []
+        for c in disk.get("children") or []:
+            parts.append({
+                "path": c["name"], "bytes": int(c.get("size") or 0), "size": human(c.get("size")),
+                "fstype": c.get("fstype") or "", "label": c.get("label") or "",
+                "mountpoint": c.get("mountpoint") or "",
             })
+        usable = [p for p in parts if p["fstype"] in SUPPORTED_FS]
+        use = max(usable, key=lambda p: p["bytes"])["path"] if usable else ""
+        if not use and not parts and (disk.get("fstype") or "") in SUPPORTED_FS:
+            use = disk["name"]  # "superfloppy": filesystem directly on the disk
+        out.append({
+            "path": disk["name"], "type": "disk", "bytes": int(disk.get("size") or 0),
+            "size": human(disk.get("size")), "model": (disk.get("model") or "").strip(),
+            "label": disk.get("label") or "", "fstype": disk.get("fstype") or "",
+            "mountpoint": disk.get("mountpoint") or "", "disk": disk["name"],
+            "partitions": parts, "use_partition": use,
+        })
     return out
+
+
+def list_usb():
+    data = json.loads(run("lsblk", "-J", "-b", "-p", "-o", "NAME,SIZE,MODEL,LABEL,FSTYPE,TRAN,TYPE,MOUNTPOINT"))
+    return drives_from_lsblk(data, root_disk())
+
+
+def find_drive(dev, drives):
+    """The drive that dev is, or that dev is a partition of."""
+    for d in drives:
+        if dev == d["path"] or any(p["path"] == dev for p in d["partitions"]):
+            return d
+    return None
 
 
 def fstab_lines():
@@ -136,6 +178,8 @@ def mount_opts(fstype, persistent):
     base = ["noatime"]
     if fstype in FOREIGN_FS:
         base += [f"uid={uid}", f"gid={gid}", "umask=002"]
+    if fstype == "vfat":
+        base += ["iocharset=utf8", "shortname=mixed"]
     if persistent:
         base = ["defaults", "nofail", "x-systemd.device-timeout=15"] + base
     return ",".join(base)
@@ -241,37 +285,70 @@ def disk_of(dev):
 
 
 # ------------------------------------------------------------------ actions
+def wait_for_partition(disk, timeout=10.0):
+    end = time.time() + timeout
+    while True:
+        parts = [l.split()[0] for l in run("lsblk", "-lpno", "NAME,TYPE", disk, check=False).splitlines()
+                 if l.split()[1:] == ["part"]]
+        if parts or time.time() > end:
+            return parts
+        # Nudge the kernel to (re)read the new partition table.
+        run("partx", "-u", disk, check=False)
+        run("partx", "-a", disk, check=False)
+        time.sleep(0.5)
+
+
+def format_drive(drive, fs):
+    """Erase the WHOLE drive: one partition using all of its space."""
+    disk = drive["path"]
+    mkfs, ptype = FORMATS[fs]
+    say("STEP", f"Erasing and formatting the drive ({fs})")
+    for mp in [p["mountpoint"] for p in drive["partitions"]] + [drive["mountpoint"]]:
+        if mp:
+            unmount(mp)
+    for p in drive["partitions"]:
+        run("wipefs", "-a", p["path"], check=False)
+    run("wipefs", "-a", disk)
+    run("sfdisk", "-q", "--wipe", "always", disk, input=f"label: gpt\n,,{ptype}\n")
+    run("blockdev", "--rereadpt", disk, check=False)
+    run("udevadm", "settle", check=False)
+    parts = wait_for_partition(disk)
+    if not parts:
+        raise Fail("partitioning failed (the new partition did not appear)")
+    part = parts[0]
+    run("wipefs", "-a", part, check=False)
+    run(*mkfs, part)
+    run("udevadm", "settle", check=False)
+    psize = int((run("lsblk", "-bdno", "SIZE", part, check=False).strip() or "0").split()[0])
+    if drive["bytes"] and psize < 0.9 * drive["bytes"]:
+        raise Fail(f"the new partition is only {human(psize)} of {human(drive['bytes'])}")
+    return part
+
+
 def use_usb(dev, fmt, copy):
+    """fmt is None (use as is) or a key of FORMATS (erase the whole drive)."""
     if not DEV_RE.match(dev):
         die("invalid device name")
-    drives = {d["path"]: d for d in list_usb()}
-    if dev not in drives:
+    drive = find_drive(dev, list_usb())
+    if drive is None:
         die("not a USB drive (or it is the system disk)")
-    info = drives[dev]
     cur = status()
-    if cur["type"] == "usb" and cur["mounted"] and disk_of(cur["device"]) == info["disk"] and fmt:
+    on_current = cur["type"] == "usb" and cur["mounted"] and drive["path"] in (cur["device"], disk_of(cur["device"]))
+    if fmt and on_current:
         die("that drive is the current storage; switch to internal storage before formatting it")
-    if cur["mounted"] and cur["device"] == dev:
-        die("that drive is already the current storage")
 
     if fmt:
-        say("STEP", "Formatting the drive")
-        for d in drives.values():
-            if d["disk"] == info["disk"] and d["mountpoint"]:
-                unmount(d["mountpoint"])
-        if info["type"] == "disk":
-            run("wipefs", "-a", dev)
-            run("sfdisk", "-q", dev, input="type=83\n")
-            run("udevadm", "settle", check=False)
-            time.sleep(1)
-            parts = [l.split()[0] for l in run("lsblk", "-lpno", "NAME,TYPE", dev).splitlines() if l.split()[1:] == ["part"]]
-            if not parts:
-                raise Fail("partitioning failed")
-            dev = parts[0]
-        run("mkfs.ext4", "-F", "-q", "-L", "wavedj-media", dev)
-        run("udevadm", "settle", check=False)
-    elif info["mountpoint"] and info["mountpoint"] != MEDIA:
-        unmount(info["mountpoint"])
+        dev = format_drive(drive, fmt)
+    else:
+        if dev == drive["path"] and drive["partitions"]:
+            dev = drive["use_partition"]
+            if not dev:
+                raise Fail("this drive has no usable filesystem - tick 'Erase and format' to prepare it")
+        if cur["mounted"] and cur["device"] == dev:
+            die("that drive is already the current storage")
+        mp = next((p["mountpoint"] for p in drive["partitions"] if p["path"] == dev), drive["mountpoint"])
+        if mp and mp != MEDIA:
+            unmount(mp)
 
     fstype = run("blkid", "-s", "TYPE", "-o", "value", dev, check=False).strip()
     uuid = run("blkid", "-s", "UUID", "-o", "value", dev, check=False).strip()
@@ -372,18 +449,24 @@ def main(argv):
     if not argv:
         die(__doc__)
     cmd, args = argv[0], argv[1:]
-    flags = {a for a in args if a.startswith("--")}
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("--")}
+    values = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
     pos = [a for a in args if not a.startswith("--")]
     allowed = {"use-usb": {"--format", "--copy"}, "use-smb": {"--copy"}, "use-internal": {"--copy"}}
-    if flags - allowed.get(cmd, set()):
+    if flags - allowed.get(cmd, set()) or set(values) - {"format"}:
         die("unknown option")
+    fmt = None
+    if "--format" in flags:
+        fmt = values.get("format", DEFAULT_FORMAT)
+        if fmt not in FORMATS:
+            die("format must be one of: " + ", ".join(FORMATS))
     try:
         if cmd == "status" and not args:
             print(json.dumps(status()))
         elif cmd == "list-usb" and not args:
             print(json.dumps(list_usb()))
         elif cmd == "use-usb" and len(pos) == 1:
-            use_usb(pos[0], "--format" in flags, "--copy" in flags)
+            use_usb(pos[0], fmt, "--copy" in flags)
         elif cmd == "use-smb" and len(pos) == 1:
             use_smb(pos[0], "--copy" in flags)
         elif cmd == "use-internal" and not pos:

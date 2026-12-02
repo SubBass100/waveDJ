@@ -11,7 +11,8 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 
 class UsbIn(BaseModel):
     device: str
-    format: bool = False
+    format: bool = False  # erase the whole drive
+    filesystem: str = "exfat"  # used when format is true
     copy_files: bool = Field(default=True, alias="copy")
     model_config = ConfigDict(populate_by_name=True)
 
@@ -41,7 +42,7 @@ async def usb_drives(request: Request):
 
 @router.post("/api/storage/usb")
 async def use_usb(body: UsbIn, request: Request):
-    get_ctx(request).storage.use_usb(body.device, body.format, body.copy_files)
+    get_ctx(request).storage.use_usb(body.device, body.filesystem if body.format else None, body.copy_files)
     return {"started": True}
 
 

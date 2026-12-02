@@ -1104,24 +1104,49 @@ function onStorageMessage(job) {
 }
 
 const STOP_HINT = 'Playback stops while the storage is switched.';
+const FORMAT_CHOICES = [
+  ['exfat', 'exFAT — recommended: works on Windows, Mac and Linux'],
+  ['fat32', 'FAT32 — works almost everywhere; files must be under 4 GB'],
+  ['ntfs', 'NTFS — Windows; Macs can only read it'],
+  ['ext4', 'ext4 — Linux only; Windows cannot open it'],
+];
+const USABLE_FS = ['exfat', 'vfat', 'ntfs', 'ntfs3', 'ext4', 'ext3', 'ext2', 'btrfs', 'xfs'];
 $('#st-usb').addEventListener('click', async () => {
   const drives = await act(() => api('GET', '/api/storage/usb'));
   if (!drives) return;
   if (!drives.length) return toast('No USB drives found. Plug one in, then try again.', true);
-  const describe = (d) => `${d.path} — ${d.size} ${d.model}${d.type === 'disk' ? ' (whole drive)' : ''} · `
-    + (d.fstype ? `${d.fstype}${d.label ? ` “${d.label}”` : ''}` : 'no filesystem');
-  const best = drives.find((d) => d.type === 'part' && d.fstype) || drives.find((d) => d.fstype) || drives[0];
+  const describe = (d) => {
+    const parts = d.partitions.length
+      ? d.partitions.map((p) => `${p.fstype || 'empty'} ${p.size}`).join(', ')
+      : (d.fstype ? `${d.fstype}` : 'blank');
+    const use = d.partitions.find((p) => p.path === d.use_partition);
+    const fs = use ? ` · as is: ${use.fstype} ${use.size}` : (d.use_partition ? ` · as is: ${d.fstype}` : ' · needs formatting');
+    return `${d.model || 'USB drive'} ${d.size} (${d.path}) — ${parts}${fs}`;
+  };
+  const byPath = Object.fromEntries(drives.map((d) => [d.path, d]));
+  const first = drives[0];
+  // A drive whose usable filesystem is much smaller than the drive (e.g. an old installer stick) should be formatted.
+  const needsFormat = (d) => {
+    if (!d.use_partition) return true;
+    const use = d.partitions.find((p) => p.path === d.use_partition);
+    return !!use && (use.bytes < 0.5 * d.bytes || !USABLE_FS.includes(use.fstype));
+  };
   const v = await dialog('Use a USB drive', [
-    { name: 'device', label: 'Drive', type: 'select', options: drives.map((d) => [d.path, describe(d)]), value: best.path,
+    { name: 'drive', label: 'Drive', type: 'select', options: drives.map((d) => [d.path, describe(d)]), value: first.path,
       hint: 'Plug the drive in before opening this. ' + STOP_HINT },
-    { name: 'format', label: 'Erase and format it (ext4)', type: 'checkbox', value: !best.fstype,
-      hint: 'Deletes everything on the drive. Needed for a blank drive. An ext4 drive cannot be read by Windows.' },
+    { name: 'format', label: 'Erase and format the whole drive', type: 'checkbox', value: needsFormat(first),
+      hint: 'Deletes everything on the drive and uses all of its space. Needed for blank drives and old installer sticks.' },
+    { name: 'filesystem', label: 'Format', type: 'select', options: FORMAT_CHOICES, value: 'exfat', show: (x) => x.format },
     { name: 'confirm', label: 'Type ERASE to confirm', required: true, show: (x) => x.format },
     { name: 'copy', label: 'Copy my current library to it', type: 'checkbox', value: true },
   ], 'Switch');
   if (!v) return;
+  const d = byPath[v.drive];
   if (v.format && v.confirm.trim() !== 'ERASE') return toast('Type ERASE to confirm formatting', true);
-  act(() => api('POST', '/api/storage/usb', { device: v.device, format: v.format, copy: v.copy }));
+  if (!v.format && !d.use_partition) return toast('That drive has nothing waveDJ can use yet — tick "Erase and format".', true);
+  act(() => api('POST', '/api/storage/usb', {
+    device: v.format ? d.path : d.use_partition, format: v.format, filesystem: v.filesystem, copy: v.copy,
+  }));
 });
 $('#st-smb').addEventListener('click', async () => {
   const v = await dialog('Use a network share (SMB)', [

@@ -94,7 +94,13 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 - **Use a USB drive…**
   - Plug the drive in first, then pick it from the list.
   - A drive that is already formatted exFAT, FAT32, NTFS or ext4 can be used as it is.
-  - Tick **Erase and format** to wipe a blank or messy drive. You must type `ERASE` to confirm.
+  - Tick **Erase and format** to wipe a blank or messy drive, or an old installer stick. It always erases the **whole** drive and uses all of its space. You must type `ERASE` to confirm.
+  - Choose the format:
+    - **exFAT** (the default): works on Windows, Mac and Linux, so you can take the stick to a PC and drag MP3s onto it.
+    - **FAT32**: works almost anywhere; each file must be under 4 GB.
+    - **NTFS**: Windows; Macs can only read it.
+    - **ext4**: Linux only.
+  - To add music from a PC: in waveDJ choose **Use internal storage**, unplug the stick, copy files onto it on the PC, plug it back in, then choose **Use a USB drive** again *without* formatting.
 - **Use a network share (SMB)…**
   - Enter the share as `//server/share`, plus the username and password.
   - The login is stored on the box in `/etc/wavedj/nas.cred`, readable only by root.
@@ -114,6 +120,7 @@ waveDJ starts with a small media folder on the box's internal storage, which is 
 | The page doesn't open | Run `systemctl status wavedj`, then `journalctl -u wavedj -f` |
 | The page shows playing but there's no sound | Run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
 | Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
+| A USB drive shows much less space than its size | It still has an old partition layout, often from being used as an installer stick. Switch to internal storage, then use the drive again with **Erase and format** ticked. |
 | Storage shows offline | Check the USB drive is plugged in, or the NAS is on and reachable. waveDJ retries every minute. For details, run `sudo /usr/local/lib/wavedj/storagectl status`. |
 | Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `WAVEDJ_RESCAN_MINUTES` to change this. |
 | The schedule fires at the wrong time | Settings → Clock: check the time zone and that the clock shows **synced**. |
