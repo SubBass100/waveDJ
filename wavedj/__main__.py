@@ -1,4 +1,4 @@
-"""Command line: `autodj serve` (default), `autodj set-password`, `autodj scan`."""
+"""Command line: `wavedj serve` (default), `wavedj set-password`, `wavedj scan`."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ from .config import Config
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="autodj")
+    p = argparse.ArgumentParser(prog="wavedj")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="run the web server and player (default)")
     s.add_argument("--host")

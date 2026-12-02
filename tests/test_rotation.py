@@ -1,6 +1,6 @@
 import random
 
-from autodj.rotation import AnnRule, Queue, Rotation
+from wavedj.rotation import AnnRule, Queue, Rotation
 
 
 def seq(rot: Rotation, n: int) -> list[str]:

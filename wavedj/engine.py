@@ -21,7 +21,7 @@ from .library import Library
 from .rotation import AnnRule, Item, Rotation
 from .store import Store
 
-log = logging.getLogger("autodj.engine")
+log = logging.getLogger("wavedj.engine")
 
 SKIP_FADE = 1.0  # max fade used when the user skips
 STOP_FADE = 1.5

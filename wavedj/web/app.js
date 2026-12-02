@@ -1,5 +1,5 @@
 'use strict';
-/* AutoDJ web UI - plain JS, no build step. */
+/* waveDJ web UI - plain JS, no build step. */
 
 // ------------------------------------------------------------------ helpers
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -105,7 +105,7 @@ function showLogin(setup) {
   setupMode = setup;
   $('#login').classList.remove('hidden');
   $('#login-hint').textContent = setup
-    ? 'Welcome! Choose an admin password for this AutoDJ.'
+    ? 'Welcome! Choose an admin password for this waveDJ.'
     : 'Enter the admin password.';
   $('#login-password2').classList.toggle('hidden', !setup);
   $('#login-password2').required = setup;
@@ -1040,7 +1040,7 @@ async function loadSettings() {
     return h('div', {}, h('div', { class: 'small' }, `${d.path}: ${gb(d.free)} free of ${gb(d.total)}`),
       h('div', { class: 'meter' }, h('div', { style: `width:${(used * 100).toFixed(1)}%` })));
   }), s.listen_error ? h('p', { class: 'error small' }, 'Listen-in: ' + s.listen_error) : '');
-  $('#about').textContent = `AutoDJ ${s.version} · media folder ${s.media_dir}`;
+  $('#about').textContent = `waveDJ ${s.version} — Wireless Automated Voice & Entertainment DJ · media folder ${s.media_dir}`;
 }
 const gb = (b) => (b / 1e9).toFixed(b > 1e10 ? 0 : 1) + ' GB';
 function renderTimeStatus(t) {

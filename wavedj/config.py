@@ -1,8 +1,8 @@
 """Runtime configuration, read from environment variables.
 
 Production defaults match what deploy/install.sh sets up. For development,
-point AUTODJ_DATA / AUTODJ_MEDIA at local folders and set AUTODJ_DECK=fake
-(no audio at all) or AUTODJ_AO=null (real mpv, silent output).
+point WAVEDJ_DATA / WAVEDJ_MEDIA at local folders and set WAVEDJ_DECK=fake
+(no audio at all) or WAVEDJ_AO=null (real mpv, silent output).
 """
 from __future__ import annotations
 
@@ -23,42 +23,42 @@ def _env(name: str, default: str) -> str:
 def _default_run_dir() -> str:
     xdg = os.environ.get("XDG_RUNTIME_DIR")
     if xdg:
-        return os.path.join(xdg, "autodj")
-    return "/tmp/autodj-run"
+        return os.path.join(xdg, "wavedj")
+    return "/tmp/wavedj-run"
 
 
 @dataclass
 class Config:
-    data_dir: Path = field(default_factory=lambda: Path(_env("AUTODJ_DATA", "/var/lib/autodj")))
-    media_dir: Path = field(default_factory=lambda: Path(_env("AUTODJ_MEDIA", "/srv/autodj/media")))
-    run_dir: Path = field(default_factory=lambda: Path(_env("AUTODJ_RUN", _default_run_dir())))
-    host: str = field(default_factory=lambda: _env("AUTODJ_HOST", "0.0.0.0"))
-    port: int = field(default_factory=lambda: int(_env("AUTODJ_PORT", "80")))
+    data_dir: Path = field(default_factory=lambda: Path(_env("WAVEDJ_DATA", "/var/lib/wavedj")))
+    media_dir: Path = field(default_factory=lambda: Path(_env("WAVEDJ_MEDIA", "/srv/wavedj/media")))
+    run_dir: Path = field(default_factory=lambda: Path(_env("WAVEDJ_RUN", _default_run_dir())))
+    host: str = field(default_factory=lambda: _env("WAVEDJ_HOST", "0.0.0.0"))
+    port: int = field(default_factory=lambda: int(_env("WAVEDJ_PORT", "80")))
     # "mpv" for real playback, "fake" for a simulated deck (tests / UI dev).
-    deck: str = field(default_factory=lambda: _env("AUTODJ_DECK", "mpv"))
-    mpv_bin: str = field(default_factory=lambda: _env("AUTODJ_MPV", "mpv"))
+    deck: str = field(default_factory=lambda: _env("WAVEDJ_DECK", "mpv"))
+    mpv_bin: str = field(default_factory=lambda: _env("WAVEDJ_MPV", "mpv"))
     # mpv --ao value; empty = let mpv choose (pipewire on the appliance).
-    mpv_ao: str = field(default_factory=lambda: _env("AUTODJ_AO", ""))
-    ffmpeg_bin: str = field(default_factory=lambda: _env("AUTODJ_FFMPEG", "ffmpeg"))
+    mpv_ao: str = field(default_factory=lambda: _env("WAVEDJ_AO", ""))
+    ffmpeg_bin: str = field(default_factory=lambda: _env("WAVEDJ_FFMPEG", "ffmpeg"))
     # ffmpeg input arguments used for listen-in. Default captures whatever the
     # box is playing via the PipeWire/Pulse monitor of the default sink.
     stream_input: list[str] = field(
-        default_factory=lambda: shlex.split(_env("AUTODJ_STREAM_INPUT", "-f pulse -i @DEFAULT_MONITOR@"))
+        default_factory=lambda: shlex.split(_env("WAVEDJ_STREAM_INPUT", "-f pulse -i @DEFAULT_MONITOR@"))
     )
-    stream_bitrate: str = field(default_factory=lambda: _env("AUTODJ_STREAM_BITRATE", "128k"))
+    stream_bitrate: str = field(default_factory=lambda: _env("WAVEDJ_STREAM_BITRATE", "128k"))
     # Command prefix for the privileged time helper, or "fake".
     timectl: list[str] = field(
-        default_factory=lambda: shlex.split(_env("AUTODJ_TIMECTL", "sudo -n /usr/local/lib/autodj/timectl"))
+        default_factory=lambda: shlex.split(_env("WAVEDJ_TIMECTL", "sudo -n /usr/local/lib/wavedj/timectl"))
     )
     # Full rescan interval. inotify does not see files changed directly on a
     # NAS (SMB) share, so a periodic scan catches those. 0 disables it.
-    rescan_minutes: float = field(default_factory=lambda: float(_env("AUTODJ_RESCAN_MINUTES", "10")))
+    rescan_minutes: float = field(default_factory=lambda: float(_env("WAVEDJ_RESCAN_MINUTES", "10")))
     # Speed multiplier for the fake deck (tests use large values).
-    fake_speed: float = field(default_factory=lambda: float(_env("AUTODJ_FAKE_SPEED", "1")))
+    fake_speed: float = field(default_factory=lambda: float(_env("WAVEDJ_FAKE_SPEED", "1")))
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "autodj.db"
+        return self.data_dir / "wavedj.db"
 
     def kind_root(self, kind: str) -> Path:
         return self.media_dir / KIND_DIRS[kind]

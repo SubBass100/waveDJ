@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AutoDJ time helper. Runs as root via sudo; the only privileged code path.
+"""waveDJ time helper. Runs as root via sudo; the only privileged code path.
 
 Usage:
   timectl set-ntp SERVER [SERVER...]   write timesyncd drop-in and restart it
@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 CONF_DIR = "/etc/systemd/timesyncd.conf.d"
-CONF_FILE = os.path.join(CONF_DIR, "autodj.conf")
+CONF_FILE = os.path.join(CONF_DIR, "wavedj.conf")
 ZONEINFO = "/usr/share/zoneinfo"
 HOST_RE = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
@@ -52,7 +52,7 @@ def set_ntp(servers: list) -> None:
         if not valid_server(s):
             die(f"invalid NTP server: {s}")
     os.makedirs(CONF_DIR, exist_ok=True)
-    content = "# Managed by AutoDJ (Settings > Clock)\n[Time]\nNTP=" + " ".join(servers) + "\n"
+    content = "# Managed by waveDJ (Settings > Clock)\n[Time]\nNTP=" + " ".join(servers) + "\n"
     fd, tmp = tempfile.mkstemp(dir=CONF_DIR)
     with os.fdopen(fd, "w") as f:
         f.write(content)

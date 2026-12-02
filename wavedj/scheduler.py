@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .engine import Engine
     from .system_time import TimeBackend
 
-log = logging.getLogger("autodj.scheduler")
+log = logging.getLogger("wavedj.scheduler")
 
 ACTIONS = ("start", "stop", "activate_set", "set_volume", "announcements_on", "announcements_off")
 CATEGORIES = {

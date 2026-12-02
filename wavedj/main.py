@@ -24,7 +24,7 @@ from .store import Store, StoreError
 from .stream import StreamHub
 from .system_time import TimeBackend, TimeError
 
-log = logging.getLogger("autodj")
+log = logging.getLogger("wavedj")
 WEB_DIR = Path(__file__).parent / "web"
 
 
@@ -108,10 +108,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         finally:
             await ctx.close()
 
-    app = FastAPI(title="AutoDJ", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="waveDJ", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.ctx = ctx
     app.add_middleware(
-        SessionMiddleware, secret_key=auth.secret_key(cfg.data_dir), session_cookie="autodj_session",
+        SessionMiddleware, secret_key=auth.secret_key(cfg.data_dir), session_cookie="wavedj_session",
         max_age=60 * 60 * 24 * 30, same_site="lax", https_only=False,
     )
 

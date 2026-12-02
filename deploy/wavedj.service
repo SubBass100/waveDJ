@@ -1,0 +1,29 @@
+[Unit]
+Description=waveDJ automatic DJ (web UI on port 80)
+Documentation=file:///opt/wavedj/README.md
+# PipeWire runs in the wavedj user's systemd instance (enabled by lingering).
+After=network-online.target user@@UID@.service local-fs.target
+Wants=network-online.target user@@UID@.service
+
+[Service]
+Type=simple
+User=wavedj
+Group=wavedj
+SupplementaryGroups=audio
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=WAVEDJ_DATA=/var/lib/wavedj
+Environment=WAVEDJ_MEDIA=/srv/wavedj/media
+Environment=WAVEDJ_PORT=80
+# Large uploads are spooled on the media drive, not the small eMMC.
+Environment=TMPDIR=/srv/wavedj/media/.tmp
+EnvironmentFile=-/etc/wavedj/wavedj.env
+ExecStartPre=/bin/mkdir -p /srv/wavedj/media/.tmp
+ExecStart=/opt/wavedj/venv/bin/wavedj serve
+Restart=always
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Nice=-5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

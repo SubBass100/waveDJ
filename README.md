@@ -1,9 +1,9 @@
-# AutoDJ
+# waveDJ
 
-AutoDJ is an automatic DJ for a small x86 box such as a **Dell Wyse 3030 LT** thin client. It plays music through the box's own audio jack. Between songs it drops in announcements, ads or jingles on a rotation you set. You control everything from a web page on any phone or PC on your network.
+**waveDJ** (*Wireless Automated Voice & Entertainment DJ*) is an automatic DJ for a small x86 box such as a **Dell Wyse 3030 LT** thin client. It plays music through the box's own audio jack. Between songs it drops in announcements, ads or jingles on a rotation you set. You control everything from a web page on any phone or PC on your network.
 
 - **Two players.** The Music player runs your playlist. The Announcements player cuts in every *X* songs and plays *Y* announcements in a row (Y defaults to 1). It also has a **Play now** button.
-- **Uploads.** Drag and drop files onto the web page, or copy them over the network share (`\\autodj\music` and `\\autodj\announcements`).
+- **Uploads.** Drag and drop files onto the web page, or copy them over the network share (`\\wavedj\music` and `\\wavedj\announcements`).
 - **Playlists.** Manual playlists hold tracks you pick and order yourself. An **auto** playlist holds every file in a folder and picks up new files automatically.
 - **Sets** save a music playlist and an announcement playlist together, so you can switch both with one click.
 - **Crossfades** between songs and announcements. The length is adjustable; 0 gives a hard cut.
@@ -33,16 +33,16 @@ Steps:
    - If the BIOS asks for a password, the Wyse default is usually `Fireport`.
    - If the stick is not listed, make sure USB boot is enabled in the BIOS. If it still doesn't appear, switch the boot mode to **Legacy**.
 4. In the Debian installer, choose **Install** (the text installer is fine):
-   - **Hostname:** `autodj`. The web page will then be at `http://autodj.local`.
+   - **Hostname:** `wavedj`. The web page will then be at `http://wavedj.local`.
    - **Users:** set a root password, then create your own user (for example `admin`).
    - **Partitioning:** choose *Guided – use entire disk* and pick the **internal eMMC** (`/dev/mmcblk0`). Do **not** pick the USB stick. Put all files in one partition. On a 4 GB model, a swap partition is not needed.
    - **Software selection:** untick *Debian desktop environment* and *GNOME*. Tick only **SSH server** and **standard system utilities**.
    - Install GRUB to the eMMC.
 5. Remove the stick and let the box reboot. Log in at the console and run `ip a` to find its IP address. Then give it a fixed address (a DHCP reservation) in your router.
 
-From here on you can work over SSH from your PC (`ssh admin@autodj.local`). The monitor and keyboard are no longer needed.
+From here on you can work over SSH from your PC (`ssh admin@wavedj.local`). The monitor and keyboard are no longer needed.
 
-## 2. Install AutoDJ
+## 2. Install waveDJ
 
 Plug in the music USB drive, then:
 
@@ -53,29 +53,29 @@ su -c "apt install -y sudo git && /usr/sbin/usermod -aG sudo $USER"
 Log out and back in so the `sudo` group applies, then:
 
 ```bash
-git clone <this repository> autodj
+git clone https://github.com/SubBass100/waveDJ.git wavedj
 ```
 
 ```bash
-cd autodj && sudo ./deploy/install.sh
+cd wavedj && sudo ./deploy/install.sh
 ```
 
 The installer:
 - installs mpv, ffmpeg, PipeWire, Samba, avahi and the time service
-- creates a locked-down `autodj` service user
+- creates a locked-down `wavedj` service user
 - asks where the music lives:
   - **USB drive** (the default): it mounts the drive by UUID. It formats the drive only if you type `ERASE`.
-  - **SMB/NAS share:** it stores the share's credentials in `/etc/autodj/nas.cred`, readable only by root.
+  - **SMB/NAS share:** it stores the share's credentials in `/etc/wavedj/nas.cred`, readable only by root.
   - **internal storage**
-- asks for your **time zone**, a **web admin password** and a **file-sharing password**. The file-sharing user is `autodj`.
-- installs AutoDJ to `/opt/autodj` as a systemd service that starts at boot
+- asks for your **time zone**, a **web admin password** and a **file-sharing password**. The file-sharing user is `wavedj`.
+- installs waveDJ to `/opt/wavedj` as a systemd service that starts at boot
 
-Plug speakers or an amplifier into the **3.5 mm audio jack** and open **http://autodj.local**. If `.local` names don't work on your network, use the IP address instead.
+Plug speakers or an amplifier into the **3.5 mm audio jack** and open **http://wavedj.local**. If `.local` names don't work on your network, use the IP address instead.
 
 To update later:
 
 ```bash
-cd ~/autodj && git pull && sudo ./deploy/install.sh --update
+cd ~/wavedj && git pull && sudo ./deploy/install.sh --update
 ```
 
 ## 3. Using it
@@ -98,21 +98,21 @@ cd ~/autodj && git pull && sudo ./deploy/install.sh --update
 
 | Problem | What to check |
 |---|---|
-| The page doesn't open | Run `systemctl status autodj`, then `journalctl -u autodj -f` |
-| The page shows playing but there's no sound | Run `sudo -u autodj XDG_RUNTIME_DIR=/run/user/$(id -u autodj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
-| Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the autodj user: `systemctl --user -M autodj@ status pipewire-pulse`. |
-| Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `AUTODJ_RESCAN_MINUTES` to change this. |
+| The page doesn't open | Run `systemctl status wavedj`, then `journalctl -u wavedj -f` |
+| The page shows playing but there's no sound | Run `sudo -u wavedj XDG_RUNTIME_DIR=/run/user/$(id -u wavedj) wpctl status`. A "Built-in Audio" sink should be the default (marked `*`). Also run `alsamixer -c 0` and make sure Master and Headphone are unmuted (shown as `00`, not `MM`). |
+| Listen in says it is unavailable | Settings → Storage shows the encoder's last error. Make sure `pipewire-pulse` is running for the wavedj user: `systemctl --user -M wavedj@ status pipewire-pulse`. |
+| Files copied to the NAS don't show up | Changes made directly on a NAS are picked up by a full rescan every 10 minutes. Set `WAVEDJ_RESCAN_MINUTES` to change this. |
 | The schedule fires at the wrong time | Settings → Clock: check the time zone and that the clock shows **synced**. |
-| You forgot the web password | Run `sudo -u autodj AUTODJ_DATA=/var/lib/autodj /opt/autodj/venv/bin/autodj set-password` |
+| You forgot the web password | Run `sudo -u wavedj WAVEDJ_DATA=/var/lib/wavedj /opt/wavedj/venv/bin/wavedj set-password` |
 
-Optional overrides go in `/etc/autodj/autodj.env`, then run `sudo systemctl restart autodj`:
+Optional overrides go in `/etc/wavedj/wavedj.env`, then run `sudo systemctl restart wavedj`:
 
 ```
-AUTODJ_PORT=80
-AUTODJ_RESCAN_MINUTES=10
-AUTODJ_STREAM_BITRATE=128k
-AUTODJ_AO=pipewire              # mpv audio output; empty = mpv's choice
-AUTODJ_STREAM_INPUT=-f pulse -i @DEFAULT_MONITOR@
+WAVEDJ_PORT=80
+WAVEDJ_RESCAN_MINUTES=10
+WAVEDJ_STREAM_BITRATE=128k
+WAVEDJ_AO=pipewire              # mpv audio output; empty = mpv's choice
+WAVEDJ_STREAM_INPUT=-f pulse -i @DEFAULT_MONITOR@
 ```
 
 ## 5. How it works
@@ -128,10 +128,10 @@ Browser ──HTTP/WebSocket──> FastAPI (one Python process, asyncio)
 
 - **Crossfades:** the next track loads on the idle deck and the volumes cross on an equal-power curve. Each mpv deck is a separate process that restarts automatically if it crashes.
 - **Saved state:** the engine saves its state to SQLite on every change. It stores queue positions, the announcement counter and whether it was playing, so a reboot picks up where it left off.
-- **Clock changes:** the web app runs unprivileged. It changes the time zone and NTP servers only through `/usr/local/lib/autodj/timectl`, a small helper that sudo is allowed to run and that strictly validates its arguments.
+- **Clock changes:** the web app runs unprivileged. It changes the time zone and NTP servers only through `/usr/local/lib/wavedj/timectl`, a small helper that sudo is allowed to run and that strictly validates its arguments.
 - **Resources:** about 150 MB of RAM in total, and a few percent of the N2807's CPU while playing.
 
-Code map: `autodj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, time helper).
+Code map: `wavedj/engine.py` (playback), `rotation.py`, `scheduler.py`, `library.py`, `store.py` (playlists and sets), `stream.py`, `system_time.py`, `api/` (REST + WebSocket), `web/` (UI, no build step), `deploy/` (installer, systemd, Samba, time helper).
 
 ## 6. Development
 
@@ -146,7 +146,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 To run the app locally without real audio:
 
 ```bash
-AUTODJ_DATA=$PWD/dev-data AUTODJ_MEDIA=$PWD/dev-media AUTODJ_PORT=8080 AUTODJ_AO=null AUTODJ_TIMECTL=fake AUTODJ_STREAM_INPUT="-re -f lavfi -i sine=frequency=440" .venv/bin/autodj serve
+WAVEDJ_DATA=$PWD/dev-data WAVEDJ_MEDIA=$PWD/dev-media WAVEDJ_PORT=8080 WAVEDJ_AO=null WAVEDJ_TIMECTL=fake WAVEDJ_STREAM_INPUT="-re -f lavfi -i sine=frequency=440" .venv/bin/wavedj serve
 ```
 
-These settings run real mpv with silent output, fake the clock settings, and stream a test tone for Listen in. `AUTODJ_DECK=fake` simulates playback with no mpv at all.
+These settings run real mpv with silent output, fake the clock settings, and stream a test tone for Listen in. `WAVEDJ_DECK=fake` simulates playback with no mpv at all.

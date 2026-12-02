@@ -17,7 +17,7 @@ from typing import Awaitable, Callable
 from .config import KINDS, Config
 from .db import DB
 
-log = logging.getLogger("autodj.library")
+log = logging.getLogger("wavedj.library")
 
 AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".wav"}
 TRACK_COLS = "id, kind, relpath, folder, title, artist, duration"

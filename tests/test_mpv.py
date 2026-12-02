@@ -8,9 +8,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from autodj.config import Config
-from autodj.decks import MpvDeck
-from autodj.main import create_app
+from wavedj.config import Config
+from wavedj.decks import MpvDeck
+from wavedj.main import create_app
 
 pytestmark = pytest.mark.skipif(shutil.which("mpv") is None, reason="mpv not installed")
 
@@ -51,8 +51,8 @@ async def test_mpv_deck_restarts_after_crash(tmp_path, mp3_factory):
 
 
 def test_engine_crossfade_with_mpv(env, monkeypatch, tmp_path, mp3_factory):
-    monkeypatch.setenv("AUTODJ_DECK", "mpv")
-    monkeypatch.setenv("AUTODJ_AO", "null")
+    monkeypatch.setenv("WAVEDJ_DECK", "mpv")
+    monkeypatch.setenv("WAVEDJ_AO", "null")
     music = env["media"] / "music"
     for n in ("one", "two"):
         mp3_factory(music / f"{n}.mp3", 3.0, title=n)

@@ -11,7 +11,7 @@ import logging
 
 from .config import Config
 
-log = logging.getLogger("autodj.stream")
+log = logging.getLogger("wavedj.stream")
 
 CHUNK = 4096
 IDLE_STOP_SECONDS = 10.0

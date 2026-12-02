@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from autodj.config import Config
-from autodj.main import create_app
+from wavedj.config import Config
+from wavedj.main import create_app
 
 TIMECTL = Path(__file__).parent.parent / "deploy" / "timectl"
 

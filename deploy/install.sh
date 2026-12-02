@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AutoDJ installer for Debian 13 (trixie), e.g. on a Dell Wyse 3030 LT.
+# waveDJ installer for Debian 13 (trixie), e.g. on a Dell Wyse 3030 LT.
 #
 #   sudo ./deploy/install.sh            full interactive install
 #   sudo ./deploy/install.sh --update   update the app only (keeps all settings and media)
@@ -7,11 +7,11 @@
 # Safe to run again: each step checks what is already in place.
 set -euo pipefail
 
-APP_DIR=/opt/autodj
-DATA_DIR=/var/lib/autodj
-MEDIA_DIR=/srv/autodj/media
-CONF_DIR=/etc/autodj
-HELPER=/usr/local/lib/autodj/timectl
+APP_DIR=/opt/wavedj
+DATA_DIR=/var/lib/wavedj
+MEDIA_DIR=/srv/wavedj/media
+CONF_DIR=/etc/wavedj
+HELPER=/usr/local/lib/wavedj/timectl
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UPDATE_ONLY=0
 [[ "${1:-}" == "--update" ]] && UPDATE_ONLY=1
@@ -31,7 +31,7 @@ ask_secret() {
 }
 
 [[ $EUID -eq 0 ]] || die "run with sudo"
-[[ -f "$SRC_DIR/pyproject.toml" ]] || die "run this from inside the autodj checkout"
+[[ -f "$SRC_DIR/pyproject.toml" ]] || die "run this from inside the wavedj checkout"
 
 install_app() {
   say "Installing application to $APP_DIR"
@@ -43,15 +43,15 @@ install_app() {
   "$APP_DIR/venv/bin/pip" install --quiet --upgrade pip
   "$APP_DIR/venv/bin/pip" install --quiet "$APP_DIR"
   install -D -m 0755 "$SRC_DIR/deploy/timectl" "$HELPER"
-  local uid; uid="$(id -u autodj)"
-  sed "s/@UID@/$uid/g" "$SRC_DIR/deploy/autodj.service" > /etc/systemd/system/autodj.service
+  local uid; uid="$(id -u wavedj)"
+  sed "s/@UID@/$uid/g" "$SRC_DIR/deploy/wavedj.service" > /etc/systemd/system/wavedj.service
   systemctl daemon-reload
 }
 
 if [[ $UPDATE_ONLY -eq 1 ]]; then
-  id autodj >/dev/null 2>&1 || die "AutoDJ is not installed yet; run without --update"
+  id wavedj >/dev/null 2>&1 || die "waveDJ is not installed yet; run without --update"
   install_app
-  systemctl restart autodj
+  systemctl restart wavedj
   say "Updated and restarted."
   exit 0
 fi
@@ -66,16 +66,16 @@ apt-get install -y -q --no-install-recommends \
   samba cifs-utils exfatprogs dosfstools avahi-daemon systemd-timesyncd sudo rsync
 
 # -------------------------------------------------------------------- user
-say "Creating the autodj service user"
-if ! id autodj >/dev/null 2>&1; then
-  useradd --system --create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin autodj
+say "Creating the wavedj service user"
+if ! id wavedj >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin wavedj
 fi
-usermod -aG audio autodj
+usermod -aG audio wavedj
 mkdir -p "$DATA_DIR" "$CONF_DIR" "$MEDIA_DIR"
-chown autodj:autodj "$DATA_DIR"
+chown wavedj:wavedj "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 # Lingering starts the user's systemd instance (and PipeWire) at boot, without a login.
-loginctl enable-linger autodj
+loginctl enable-linger wavedj
 
 # ------------------------------------------------------------------ storage
 say "Music storage"
@@ -114,7 +114,7 @@ case "$choice" in
       else
         part="$dev"
       fi
-      mkfs.ext4 -F -q -L autodj-media "$part"
+      mkfs.ext4 -F -q -L wavedj-media "$part"
       dev="$part"; fstype=ext4
     fi
     uuid="$(blkid -s UUID -o value "$dev")"
@@ -122,7 +122,7 @@ case "$choice" in
     case "$fstype" in
       ext4|ext3|ext2|btrfs|xfs) opts="defaults,nofail,noatime,x-systemd.device-timeout=15" ;;
       exfat|vfat|ntfs|ntfs3)
-        uid="$(id -u autodj)"; gid="$(id -g autodj)"
+        uid="$(id -u wavedj)"; gid="$(id -g wavedj)"
         opts="defaults,nofail,noatime,uid=$uid,gid=$gid,umask=002,x-systemd.device-timeout=15" ;;
       *) die "unsupported filesystem '$fstype' on $dev" ;;
     esac
@@ -137,7 +137,7 @@ case "$choice" in
     npass="$(ask_secret "NAS password")"
     printf 'username=%s\npassword=%s\n' "$nuser" "$npass" > "$CONF_DIR/nas.cred"
     chmod 600 "$CONF_DIR/nas.cred"
-    uid="$(id -u autodj)"; gid="$(id -g autodj)"
+    uid="$(id -u wavedj)"; gid="$(id -g wavedj)"
     opts="credentials=$CONF_DIR/nas.cred,uid=$uid,gid=$gid,file_mode=0664,dir_mode=0775,iocharset=utf8,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
     fstab_add "$MEDIA_DIR" "${share// /\\040} $MEDIA_DIR cifs $opts 0 0"
     mount "$MEDIA_DIR" || warn "could not mount the share now; check the details in /etc/fstab"
@@ -146,15 +146,15 @@ case "$choice" in
   *) die "unknown choice" ;;
 esac
 mkdir -p "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp"
-chown autodj:autodj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" 2>/dev/null || true
+chown wavedj:wavedj "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/announcements" "$MEDIA_DIR/.tmp" 2>/dev/null || true
 
 # ---------------------------------------------------------------- the app
 install_app
 
 # Root helper for the clock settings page; nothing else is allowed.
-echo "autodj ALL=(root) NOPASSWD: $HELPER" > /etc/sudoers.d/autodj
-chmod 440 /etc/sudoers.d/autodj
-visudo -cf /etc/sudoers.d/autodj >/dev/null || die "sudoers check failed"
+echo "wavedj ALL=(root) NOPASSWD: $HELPER" > /etc/sudoers.d/wavedj
+chmod 440 /etc/sudoers.d/wavedj
+visudo -cf /etc/sudoers.d/wavedj >/dev/null || die "sudoers check failed"
 
 # ------------------------------------------------------------------- audio
 say "Audio"
@@ -163,7 +163,7 @@ for ctl in Master Headphone Speaker PCM "Line Out" Front; do
   amixer -q -c 0 sset "$ctl" 90% unmute 2>/dev/null || true
 done
 alsactl store 2>/dev/null || true
-systemctl start "user@$(id -u autodj).service"
+systemctl start "user@$(id -u wavedj).service"
 
 # --------------------------------------------------------------------- clock
 say "Clock"
@@ -174,40 +174,40 @@ timedatectl set-ntp true || true
 
 # --------------------------------------------------------------- passwords
 say "Passwords"
-if sudo -u autodj AUTODJ_DATA="$DATA_DIR" "$APP_DIR/venv/bin/python" -c \
-   "import sys; from autodj.db import DB; sys.exit(0 if DB('$DATA_DIR/autodj.db').get_setting('password_hash') else 1)" 2>/dev/null; then
+if sudo -u wavedj WAVEDJ_DATA="$DATA_DIR" "$APP_DIR/venv/bin/python" -c \
+   "import sys; from wavedj.db import DB; sys.exit(0 if DB('$DATA_DIR/wavedj.db').get_setting('password_hash') else 1)" 2>/dev/null; then
   echo "A web admin password is already set (change it in Settings)."
 else
   webpw="$(ask_secret "Choose the web admin password")"
-  printf '%s\n' "$webpw" | sudo -u autodj AUTODJ_DATA="$DATA_DIR" "$APP_DIR/venv/bin/autodj" set-password --stdin
+  printf '%s\n' "$webpw" | sudo -u wavedj WAVEDJ_DATA="$DATA_DIR" "$APP_DIR/venv/bin/wavedj" set-password --stdin
 fi
 
-if ! grep -q "AutoDJ shares" /etc/samba/smb.conf; then
+if ! grep -q "waveDJ shares" /etc/samba/smb.conf; then
   cat "$SRC_DIR/deploy/smb.conf.snippet" >> /etc/samba/smb.conf
 fi
-if ! pdbedit -L 2>/dev/null | grep -q '^autodj:'; then
-  echo "File sharing: Windows/Mac users log in to \\\\$(hostname)\\music as user 'autodj'."
+if ! pdbedit -L 2>/dev/null | grep -q '^wavedj:'; then
+  echo "File sharing: Windows/Mac users log in to \\\\$(hostname)\\music as user 'wavedj'."
   smbpw="$(ask_secret "Choose the file-sharing (Samba) password")"
-  printf '%s\n%s\n' "$smbpw" "$smbpw" | smbpasswd -s -a autodj >/dev/null
+  printf '%s\n%s\n' "$smbpw" "$smbpw" | smbpasswd -s -a wavedj >/dev/null
 fi
 systemctl restart smbd nmbd 2>/dev/null || systemctl restart smbd
 
 # ------------------------------------------------------------------- start
-say "Starting AutoDJ"
+say "Starting waveDJ"
 systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
-systemctl enable autodj
-systemctl restart autodj
+systemctl enable wavedj
+systemctl restart wavedj
 sleep 3
-systemctl --no-pager --lines=5 status autodj || true
+systemctl --no-pager --lines=5 status wavedj || true
 
 ip4="$(hostname -I | awk '{print $1}')"
 cat <<EOF
 
-AutoDJ is installed.
+waveDJ is installed.
 
   Web page:      http://$(hostname).local   or   http://$ip4
-  File shares:   \\\\$(hostname)\\music  and  \\\\$(hostname)\\announcements   (user: autodj)
-  Logs:          journalctl -u autodj -f
+  File shares:   \\\\$(hostname)\\music  and  \\\\$(hostname)\\announcements   (user: wavedj)
+  Logs:          journalctl -u wavedj -f
   Update later:  cd $SRC_DIR && git pull && sudo ./deploy/install.sh --update
 
 EOF

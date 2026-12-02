@@ -2,7 +2,7 @@
 
 The app runs as an unprivileged user. Changes go through a tiny root helper
 (deploy/timectl) that is allowed via sudoers. Reading status needs no root.
-In development (AUTODJ_TIMECTL=fake) everything is kept in memory.
+In development (WAVEDJ_TIMECTL=fake) everything is kept in memory.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, available_timezones
 from .config import Config
 from .db import DB
 
-log = logging.getLogger("autodj.time")
+log = logging.getLogger("wavedj.time")
 
 _HOST_RE = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"

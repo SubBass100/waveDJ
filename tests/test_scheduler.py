@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from autodj.scheduler import Rule, ScheduleError, occurrences, pending, upcoming, validate
+from wavedj.scheduler import Rule, ScheduleError, occurrences, pending, upcoming, validate
 
 TZ = ZoneInfo("America/New_York")
 ALL = 127

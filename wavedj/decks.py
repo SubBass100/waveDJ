@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-log = logging.getLogger("autodj.decks")
+log = logging.getLogger("wavedj.decks")
 
 EndCallback = Callable[["BaseDeck", str], None]
 
@@ -77,7 +77,7 @@ class MpvDeck(BaseDeck):
             "--keep-open=no",
             "--volume-max=100",
             f"--volume={self._volume:.1f}",
-            "--audio-client-name=autodj",
+            "--audio-client-name=wavedj",
             f"--input-ipc-server={self.sock}",
         ]
         if self.ao:

@@ -31,10 +31,10 @@ def mp3_factory(tmp_path_factory):
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     data, media = tmp_path / "data", tmp_path / "media"
-    monkeypatch.setenv("AUTODJ_DATA", str(data))
-    monkeypatch.setenv("AUTODJ_MEDIA", str(media))
-    monkeypatch.setenv("AUTODJ_RUN", str(tmp_path / "run"))
-    monkeypatch.setenv("AUTODJ_DECK", "fake")
-    monkeypatch.setenv("AUTODJ_TIMECTL", "fake")
-    monkeypatch.setenv("AUTODJ_FAKE_SPEED", "1")
+    monkeypatch.setenv("WAVEDJ_DATA", str(data))
+    monkeypatch.setenv("WAVEDJ_MEDIA", str(media))
+    monkeypatch.setenv("WAVEDJ_RUN", str(tmp_path / "run"))
+    monkeypatch.setenv("WAVEDJ_DECK", "fake")
+    monkeypatch.setenv("WAVEDJ_TIMECTL", "fake")
+    monkeypatch.setenv("WAVEDJ_FAKE_SPEED", "1")
     return {"data": data, "media": media}

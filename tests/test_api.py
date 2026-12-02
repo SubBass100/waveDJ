@@ -6,13 +6,13 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from autodj.config import Config
-from autodj.main import create_app
+from wavedj.config import Config
+from wavedj.main import create_app
 
 
 @pytest.fixture
 def client(env, monkeypatch):
-    monkeypatch.setenv("AUTODJ_FAKE_SPEED", "10")
+    monkeypatch.setenv("WAVEDJ_FAKE_SPEED", "10")
     app = create_app(Config())
     with TestClient(app) as c:
         c.ctx = app.state.ctx
@@ -186,9 +186,9 @@ def test_schedules_and_time(client, mp3_factory, tmp_path):
 
 
 def test_listen_in_stream(env, monkeypatch):
-    import autodj.stream as stream_mod
+    import wavedj.stream as stream_mod
 
-    monkeypatch.setenv("AUTODJ_STREAM_INPUT", "-re -f lavfi -i sine=frequency=440")
+    monkeypatch.setenv("WAVEDJ_STREAM_INPUT", "-re -f lavfi -i sine=frequency=440")
     monkeypatch.setattr(stream_mod, "IDLE_STOP_SECONDS", 0.3)
     app = create_app(Config())
     with TestClient(app) as c:
